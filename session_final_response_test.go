@@ -45,8 +45,9 @@ func TestCheckFinalResponse(t *testing.T) {
 		{name: "3.1.1 unsigned", dialect: smb2.SMB311, wantError: true},
 		{name: "3.1.1 signed", dialect: smb2.SMB311, signed: true},
 		{name: "no signing key", dialect: smb2.SMB210, noKey: true, wantError: true},
-		{name: "guest in both, not required", dialect: smb2.SMB210, first: guest, final: guest},
-		{name: "null in both, not required", dialect: smb2.SMB210, first: null, final: null},
+		// a guest or anonymous session has no signing key and is never verified
+		{name: "guest in both, not required", dialect: smb2.SMB210, noKey: true, first: guest, final: guest},
+		{name: "null in both, not required", dialect: smb2.SMB210, noKey: true, first: null, final: null},
 		{name: "guest in both, required", dialect: smb2.SMB210, require: true, first: guest, final: guest, wantError: true},
 		{name: "null in both, required", dialect: smb2.SMB210, require: true, first: null, final: null, wantError: true},
 		{name: "final guest", dialect: smb2.SMB210, final: guest, wantError: true},

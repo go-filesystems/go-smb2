@@ -149,7 +149,15 @@ func TestBufferAt(t *testing.T) {
 		{0, 0, true}, {0, 10, true}, {10, 0, true}, {3, 7, true},
 		{-1, 2, false}, {2, -1, false}, {11, 0, false}, {3, 8, false}, {0, 11, false},
 	} {
-		got := bufferAt(b, tt.off, tt.n)
+		var got []byte
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("bufferAt(b, %d, %d) panicked: %v", tt.off, tt.n, r)
+				}
+			}()
+			got = bufferAt(b, tt.off, tt.n)
+		}()
 		if (got != nil) != tt.ok || (tt.ok && len(got) != tt.n) {
 			t.Errorf("bufferAt(b, %d, %d) = %v, ok want %v", tt.off, tt.n, got, tt.ok)
 		}
@@ -159,6 +167,11 @@ func TestBufferAt(t *testing.T) {
 func TestNegotiateContextListOffsetBeyondResponse(t *testing.T) {
 	r := make([]byte, 64)
 	le.PutUint32(r[60:], 0x30303030)
+	defer func() {
+		if p := recover(); p != nil {
+			t.Fatalf("NegotiateContextList panicked: %v", p)
+		}
+	}()
 	if l := NegotiateResponseDecoder(r).NegotiateContextList(); l != nil {
 		t.Fatalf("NegotiateContextList = %v, want nil", l)
 	}
