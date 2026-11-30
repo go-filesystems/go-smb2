@@ -251,9 +251,62 @@ func sessionSetup(ctx context.Context, conn *conn, i Initiator) (*session, error
 		}
 	}
 
+	if err := s.checkFinalResponse(r.SessionFlags(), pkt); err != nil {
+		return nil, err
+	}
+
 	s.sessionFlags = r.SessionFlags()
 
 	return s.admit()
+}
+
+// checkFinalResponse validates the response that completes session setup, the
+// one whose flags decide how the session is used from then on (MS-SMB2
+// 3.2.5.3.1). The signing keys were derived from the first response, so the
+// final flags must not change whether the session can sign; a guest or
+// anonymous session is refused when signing is required; and the final
+// response is itself authenticated before the session is admitted.
+func (s *session) checkFinalResponse(flags uint16, pkt []byte) error {
+	const unsigned = smb2.SMB2_SESSION_FLAG_IS_GUEST | smb2.SMB2_SESSION_FLAG_IS_NULL
+
+	if s.requireSigning {
+		if flags&smb2.SMB2_SESSION_FLAG_IS_GUEST != 0 {
+			return &InvalidResponseError{"guest account doesn't support signing"}
+		}
+		if flags&smb2.SMB2_SESSION_FLAG_IS_NULL != 0 {
+			return &InvalidResponseError{"anonymous account doesn't support signing"}
+		}
+	}
+
+	if (flags&unsigned != 0) != (s.sessionFlags&unsigned != 0) {
+		return &InvalidResponseError{"session flags changed in the final session setup response"}
+	}
+	// The server asks for encrypted traffic, but no cipher was negotiated (or
+	// the session is guest/anonymous and has no keys): the client cannot comply.
+	if flags&smb2.SMB2_SESSION_FLAG_ENCRYPT_DATA != 0 && (s.encrypter == nil || s.decrypter == nil) {
+		return &InvalidResponseError{"server requires encryption but the session has no cipher"}
+	}
+
+	if flags&unsigned != 0 {
+		return nil
+	}
+
+	if s.signer == nil || s.verifier == nil {
+		return &InternalError{"no signing key for the session"}
+	}
+
+	signed := smb2.PacketCodec(pkt).Flags()&smb2.SMB2_FLAGS_SIGNED != 0
+	if s.dialect == smb2.SMB311 && !signed {
+		return &InvalidResponseError{"final session setup response is not signed"}
+	}
+	if s.requireSigning && !signed {
+		return &InvalidResponseError{"signing required"}
+	}
+	if signed && !s.verify(pkt) {
+		return &InvalidResponseError{"final session setup response failed signature verification"}
+	}
+
+	return nil
 }
 
 type session struct {

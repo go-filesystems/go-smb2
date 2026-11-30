@@ -213,7 +213,7 @@ func (c NetShareEnumAllResponseDecoder) Decode() (shares []ShareInfo1, returnVal
 
 			// Check the entry count against the stub length before allocating
 			// for it.
-			if !r.ok || maxCount != count || int(count) > (len(c)-r.off)/entrySize {
+			if !r.ok || maxCount != count || uint64(count) > uint64(len(c)-r.off)/uint64(entrySize) {
 				return nil, 0, false
 			}
 
@@ -290,11 +290,14 @@ func (r *stubReader) readConformantVaryingString() string {
 	// three count fields.
 	r.readUint32()
 
-	n := int(r.readUint32()) * 2 // actual_count UTF-16 code units, 2 bytes each
-	if !r.ok || len(r.b)-r.off < n {
+	// actual_count UTF-16 code units, 2 bytes each. Computed in 64 bits: an int
+	// built from a uint32 goes negative on a 32-bit platform.
+	size := uint64(r.readUint32()) * 2
+	if !r.ok || uint64(len(r.b)-r.off) < size {
 		r.ok = false
 		return ""
 	}
+	n := int(size)
 
 	// utf16le.Decode drops the terminating NUL that actual_count includes.
 	s := utf16le.Decode(r.b[r.off:r.off+n], utf16le.MapCharsNone)
