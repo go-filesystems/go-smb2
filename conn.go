@@ -263,8 +263,12 @@ type requestResponse struct {
 	creditRequest uint16
 	// loan is the credits borrowed from the account for this request, and zero
 	// once the request has been settled. Taken via claimLoan.
-	loan    atomic.Uint32
-	pkt     []byte // request packet
+	loan atomic.Uint32
+	pkt  []byte // request packet
+	// tc is the tree connection the request was sent on, nil for a request that
+	// has none. A response is judged by the tree of the request it answers, never
+	// by the TreeId the response carries.
+	tc      *treeConn
 	ctx     context.Context
 	recv    chan []byte
 	err     error
@@ -692,6 +696,7 @@ func (conn *conn) sendCompound(ctx context.Context, entries []compoundEntry) ([]
 			creditRequest: p.CreditRequest(),
 			ctx:           ctx,
 			recv:          make(chan []byte, 1),
+			tc:            entries[i].tc,
 		}
 		rrs[i].loan.Store(uint32(p.CreditCharge()))
 		conn.outstandingRequests.set(rrs[i].msgId, rrs[i])
@@ -814,6 +819,7 @@ func (conn *conn) makeRequestResponse(ctx context.Context, req smb2.Packet, tc *
 		pkt:           pkt,
 		ctx:           ctx,
 		recv:          make(chan []byte, 1),
+		tc:            tc,
 	}
 	rr.loan.Store(uint32(borrowed))
 
@@ -969,7 +975,7 @@ func (conn *conn) runReceiver() {
 					e = errUnencryptedResponse
 				}
 			}
-			if e = conn.tryHandle(pkt, e, rb); e != nil {
+			if e = conn.tryHandle(pkt, e, rb, isEncrypted); e != nil {
 				logger.Println("skip:", e)
 			}
 		} else {
@@ -1004,7 +1010,7 @@ func (conn *conn) runReceiver() {
 						e = errUnencryptedResponse
 					}
 				}
-				if e = conn.tryHandle(pkt, e, nil); e != nil {
+				if e = conn.tryHandle(pkt, e, nil, isEncrypted); e != nil {
 					logger.Println("skip:", e)
 				}
 
@@ -1179,6 +1185,13 @@ func (conn *conn) plaintextRefused(isEncrypted bool) bool {
 	return s != nil && s.sessionFlags&smb2.SMB2_SESSION_FLAG_ENCRYPT_DATA != 0
 }
 
+// treePlaintextRefused reports whether a response that arrived in clear answers
+// a request sent on a tree connection whose share requires encryption
+// (SMB2_SHAREFLAG_ENCRYPT_DATA, MS-SMB2 3.2.5.1.1).
+func treePlaintextRefused(tc *treeConn, isEncrypted bool) bool {
+	return !isEncrypted && tc != nil && tc.shareFlags&smb2.SMB2_SHAREFLAG_ENCRYPT_DATA != 0
+}
+
 func (conn *conn) tryVerify(pkt []byte, isEncrypted bool) error {
 	p := smb2.PacketCodec(pkt)
 
@@ -1224,12 +1237,15 @@ func (conn *conn) tryVerify(pkt []byte, isEncrypted bool) error {
 	return nil
 }
 
-func (conn *conn) tryHandle(pkt []byte, e error, rb *recvBuf) error {
+func (conn *conn) tryHandle(pkt []byte, e error, rb *recvBuf, isEncrypted bool) error {
 	p := smb2.PacketCodec(pkt)
 
 	msgId := p.MessageId()
 
 	rr, ok := conn.outstandingRequests.pop(msgId)
+	if ok && e == nil && treePlaintextRefused(rr.tc, isEncrypted) {
+		e = errUnencryptedResponse
+	}
 	switch {
 	case !ok:
 		conn.freePoolBuf(rb)

@@ -309,6 +309,49 @@ func TestPlaintextRefused(t *testing.T) {
 	}
 }
 
+// A plaintext response is judged by the tree of the request it answers: on a
+// share that requires encryption it is refused even when the session does not
+// require it, and whatever TreeId the response carries.
+func TestTreePlaintextRefusedByRequestTree(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		flags     uint32
+		noTree    bool
+		encrypted bool
+		want      bool
+	}{
+		{name: "encrypted share, plaintext", flags: smb2.SMB2_SHAREFLAG_ENCRYPT_DATA, want: true},
+		{name: "encrypted share, arrived encrypted", flags: smb2.SMB2_SHAREFLAG_ENCRYPT_DATA, encrypted: true},
+		{name: "plain share, plaintext"},
+		{name: "request without a tree", noTree: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &conn{
+				outstandingRequests: newOutstandingRequests(),
+				account:             openAccount(128),
+			}
+			rr := &requestResponse{msgId: 7, recv: make(chan []byte, 1), ctx: context.Background()}
+			if !tt.noTree {
+				// the response below carries TreeId 0: the request's tree decides
+				rr.tc = &treeConn{treeId: 5, shareFlags: tt.flags}
+			}
+			c.outstandingRequests.set(rr.msgId, rr)
+
+			pkt := make([]byte, 64)
+			smb2.PacketCodec(pkt).SetMessageId(7)
+			if err := c.tryHandle(pkt, nil, nil, tt.encrypted); err != nil {
+				t.Fatal(err)
+			}
+			if (rr.err != nil) != tt.want {
+				t.Fatalf("request error = %v, want refusal %v", rr.err, tt.want)
+			}
+			if tt.want && rr.err != errUnencryptedResponse {
+				t.Fatalf("request error = %v, want errUnencryptedResponse", rr.err)
+			}
+		})
+	}
+}
+
 // The first SESSION_SETUP response, before any authentication, with
 // SecurityBufferOffset = SecurityBufferLength = 0xffff in a 128 KiB body.
 func TestSessionSetupSecurityBufferWrapDoesNotPanic(t *testing.T) {

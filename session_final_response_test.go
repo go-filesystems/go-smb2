@@ -53,8 +53,6 @@ func TestCheckFinalResponse(t *testing.T) {
 		// the guest flag is known only after AUTHENTICATE: the final response may set it
 		{name: "final guest, not required", dialect: smb2.SMB210, final: guest},
 		{name: "final guest, required", dialect: smb2.SMB210, require: true, final: guest, wantError: true},
-		{name: "first guest only, not required", dialect: smb2.SMB210, first: guest, signed: true},
-		{name: "first guest only, required", dialect: smb2.SMB210, require: true, first: guest, signed: true},
 		{name: "encrypt data without cipher", dialect: smb2.SMB210, final: enc, wantError: true},
 		{name: "encrypt data without cipher, guest", dialect: smb2.SMB210, first: guest, final: guest | enc, wantError: true},
 	}

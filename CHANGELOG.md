@@ -15,7 +15,9 @@
 - A share flagged SMB2_SHAREFLAG_ENCRYPT_DATA on a session with no cipher is
   refused at tree connect, and `encrypt`/`decrypt` return an error without a
   cipher. A plaintext response on a session whose server set
-  SMB2_SESSION_FLAG_ENCRYPT_DATA is refused.
+  SMB2_SESSION_FLAG_ENCRYPT_DATA is refused, as is a plaintext response to a
+  request made on a share flagged SMB2_SHAREFLAG_ENCRYPT_DATA (decided from the
+  request's tree, not from the TreeId in the response).
 - Negotiate context `Data`, hash context `Salt` and the symbolic link reparse
   decoders compute offsets and lengths in a wider type (16-bit and 32-bit wraps).
 - NTLM: fixed-size AV pairs (MsvAvFlags, MsvAvTimestamp, MsvAvChannelBindings)
