@@ -965,7 +965,7 @@ func (conn *conn) runReceiver() {
 			// Single response: transfer the pooled buffer to the caller.
 			if hasSession {
 				e = conn.tryVerify(pkt, isEncrypted)
-				if conn.requireEncryption && !isEncrypted {
+				if conn.plaintextRefused(isEncrypted) {
 					e = errUnencryptedResponse
 				}
 			}
@@ -1000,7 +1000,7 @@ func (conn *conn) runReceiver() {
 
 				if hasSession {
 					e = conn.tryVerify(pkt, isEncrypted)
-					if conn.requireEncryption && !isEncrypted {
+					if conn.plaintextRefused(isEncrypted) {
 						e = errUnencryptedResponse
 					}
 				}
@@ -1162,6 +1162,21 @@ func (conn *conn) tryDecrypt(pkt []byte) ([]byte, *recvBuf, error, bool) {
 	}
 
 	return pkt, nil, nil, false
+}
+
+// plaintextRefused reports whether a response that arrived in clear must be
+// refused: the dialer required encryption, or the server marked the session
+// SMB2_SESSION_FLAG_ENCRYPT_DATA (MS-SMB2 3.2.5.1.1: the client discards an
+// unencrypted message on an encrypted session).
+func (conn *conn) plaintextRefused(isEncrypted bool) bool {
+	if isEncrypted {
+		return false
+	}
+	if conn.requireEncryption {
+		return true
+	}
+	s := conn.session.Load()
+	return s != nil && s.sessionFlags&smb2.SMB2_SESSION_FLAG_ENCRYPT_DATA != 0
 }
 
 func (conn *conn) tryVerify(pkt []byte, isEncrypted bool) error {

@@ -225,6 +225,11 @@ func treeConnect(ctx context.Context, s *session, path string, flags uint16, mc 
 		return nil, &InvalidResponseError{"broken tree connect response format"}
 	}
 
+	// A share that demands encryption cannot be used by a session with no cipher.
+	if r.ShareFlags()&smb2.SMB2_SHAREFLAG_ENCRYPT_DATA != 0 && (s.encrypter == nil || s.decrypter == nil) {
+		return nil, &InvalidResponseError{"share requires encryption but the session has no cipher"}
+	}
+
 	tc := &treeConn{
 		session:    s,
 		treeId:     smb2.PacketCodec(pkt).TreeId(),

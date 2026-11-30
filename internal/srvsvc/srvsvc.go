@@ -213,7 +213,7 @@ func (c NetShareEnumAllResponseDecoder) Decode() (shares []ShareInfo1, returnVal
 
 			// Check the entry count against the stub length before allocating
 			// for it.
-			if !r.ok || maxCount != count || uint64(count) > uint64(len(c)-r.off)/uint64(entrySize) {
+			if !r.ok || maxCount != count || !entryCountFits(count, len(c)-r.off, entrySize) {
 				return nil, 0, false
 			}
 
@@ -257,6 +257,22 @@ func (c NetShareEnumAllResponseDecoder) Decode() (shares []ShareInfo1, returnVal
 		return nil, 0, false
 	}
 	return shares, returnValue, true
+}
+
+// minStringSize is the smallest NDR conformant varying string: max_count,
+// offset and actual_count.
+const minStringSize = 12
+
+// entryCountFits reports whether count entries of entrySize bytes, each with at
+// least the name string that every share has, fit in remaining bytes. It is
+// computed in 64 bits, so that a count read from the stub cannot wrap on a
+// 32-bit platform, and it bounds the allocation made for count by the length of
+// the stub.
+func entryCountFits(count uint32, remaining, entrySize int) bool {
+	if remaining < 0 || entrySize <= 0 {
+		return false
+	}
+	return uint64(count) <= uint64(remaining)/(uint64(entrySize)+minStringSize)
 }
 
 // A stubReader reads NDR values from b in order, starting at off. Once a read

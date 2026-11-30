@@ -12,8 +12,19 @@
   accessors bound offset and length in a wider type, and the FSCC decoders
   `SrvRequestResumeKeyResponse`, `FileDirectoryInformation` and
   `FileQuotaInformation` check their minimum length in `IsInvalid`.
-- srvsvc: counts read from the stub are bounded in 64 bits.
-- Fuzz targets `FuzzResponseDecoders` and `FuzzNetShareEnumAllDecode`.
+- A share flagged SMB2_SHAREFLAG_ENCRYPT_DATA on a session with no cipher is
+  refused at tree connect, and `encrypt`/`decrypt` return an error without a
+  cipher. A plaintext response on a session whose server set
+  SMB2_SESSION_FLAG_ENCRYPT_DATA is refused.
+- Negotiate context `Data`, hash context `Salt` and the symbolic link reparse
+  decoders compute offsets and lengths in a wider type (16-bit and 32-bit wraps).
+- NTLM: fixed-size AV pairs (MsvAvFlags, MsvAvTimestamp, MsvAvChannelBindings)
+  are checked for their length; `Unseal` refuses a message shorter than its
+  signature.
+- srvsvc: counts read from the stub are bounded in 64 bits and by the stub length.
+- CI: a linux/386 test lane.
+- Fuzz targets for `internal/ntlm`, `internal/spnego`, `internal/msrpc`, and
+  `FuzzResponseDecoders` and `FuzzNetShareEnumAllDecode`.
 
 ## v0.1.1
 

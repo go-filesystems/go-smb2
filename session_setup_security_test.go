@@ -37,6 +37,7 @@ type setupServer struct {
 	dialect        uint16
 	firstFlags     uint16 // SessionFlags of the first SESSION_SETUP response
 	finalFlags     uint16 // SessionFlags of the last SESSION_SETUP response
+	shareFlags     uint32 // ShareFlags of the TREE_CONNECT response
 	signFinal      bool
 	badSignature   bool
 	rawFirstSetup  []byte // if set, sent as the body of the first SESSION_SETUP response
@@ -99,6 +100,10 @@ func (s *setupServer) serve(c net.Conn) {
 				final = true
 				res = &smb2.SessionSetupResponse{PacketHeader: hdr, SessionFlags: s.finalFlags}
 			}
+		case smb2.SMB2_TREE_CONNECT:
+			hdr.SessionId = 0x1234
+			hdr.TreeId = 7
+			res = &smb2.TreeConnectResponse{PacketHeader: hdr, ShareType: 1, ShareFlags: s.shareFlags}
 		case smb2.SMB2_ECHO:
 			s.echoes.Add(1)
 			if p.Flags()&smb2.SMB2_FLAGS_SIGNED == 0 {
@@ -205,17 +210,19 @@ func TestSessionSetupFinalGuestOrNullRefusedWhenSigningRequired(t *testing.T) {
 	}
 }
 
-// The signing keys come from the first response, so the final flags must not
-// change whether the session is guest/anonymous, even when signing is not
-// required.
-func TestSessionSetupFinalFlagsMayNotTurnGuest(t *testing.T) {
+// A server learns that a login is a guest one only after AUTHENTICATE, so the
+// guest flag legitimately appears on the final response only ([MS-SMB2]
+// 3.2.5.3.1 reads it from the STATUS_SUCCESS response). Without required
+// signing that session is accepted, with it the session is refused (see
+// TestSessionSetupFinalGuestOrNullRefusedWhenSigningRequired).
+func TestSessionSetupGuestOnFinalResponseAcceptedWhenSigningNotRequired(t *testing.T) {
 	srv := &setupServer{dialect: smb2.SMB210, finalFlags: smb2.SMB2_SESSION_FLAG_IS_GUEST}
-	if _, err := setupDial(t, srv, Negotiator{}); err == nil {
-		t.Fatal("a session that became guest on the final response was admitted")
+	sess, err := setupDial(t, srv, Negotiator{})
+	if err != nil {
+		t.Fatalf("a guest login was refused: %v", err)
 	}
-	srv = &setupServer{dialect: smb2.SMB210, firstFlags: smb2.SMB2_SESSION_FLAG_IS_GUEST}
-	if _, err := setupDial(t, srv, Negotiator{}); err == nil {
-		t.Fatal("a session that stopped being guest on the final response was admitted")
+	if err := sess.Echo(); err != nil {
+		t.Fatalf("echo on the guest session: %v", err)
 	}
 }
 
@@ -232,6 +239,73 @@ func TestSessionSetupEncryptDataWithoutCipherRefused(t *testing.T) {
 	sess, err := setupDial(t, srv, Negotiator{})
 	if err == nil {
 		t.Fatalf("session admitted without a cipher; echo: %v", sess.Echo())
+	}
+}
+
+// A share that demands encryption on a session with no cipher is refused at
+// tree connect (and must not reach a nil cipher on the next request).
+func TestTreeConnectEncryptDataWithoutCipherRefused(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("panic: %v", r)
+		}
+	}()
+	control := &setupServer{dialect: smb2.SMB210}
+	sess, err := setupDial(t, control, Negotiator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sess.Mount(`\\host\share`); err != nil {
+		t.Fatalf("control mount: %v", err)
+	}
+
+	srv := &setupServer{dialect: smb2.SMB210, shareFlags: smb2.SMB2_SHAREFLAG_ENCRYPT_DATA}
+	sess, err = setupDial(t, srv, Negotiator{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sess.Mount(`\\host\share`); err == nil {
+		t.Fatal("a share that requires encryption was mounted on a session with no cipher")
+	}
+}
+
+func TestSessionEncryptWithoutCipherIsAnError(t *testing.T) {
+	s := &session{}
+	if _, err := s.encrypt(make([]byte, 64), make([]byte, 52+64+16)); err == nil {
+		t.Error("encrypt with no cipher succeeded")
+	}
+	if _, err := s.decrypt(make([]byte, 100), make([]byte, 100)); err == nil {
+		t.Error("decrypt with no cipher succeeded")
+	}
+}
+
+// A response in clear is refused once the server marked the session as
+// encrypted, even if the dialer did not require encryption.
+func TestPlaintextRefused(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		require   bool
+		flags     uint16
+		noSession bool
+		encrypted bool
+		want      bool
+	}{
+		{name: "nothing demands encryption"},
+		{name: "required", require: true, want: true},
+		{name: "required, arrived encrypted", require: true, encrypted: true},
+		{name: "session flag", flags: smb2.SMB2_SESSION_FLAG_ENCRYPT_DATA, want: true},
+		{name: "session flag, arrived encrypted", flags: smb2.SMB2_SESSION_FLAG_ENCRYPT_DATA, encrypted: true},
+		{name: "no session yet", noSession: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &conn{requireEncryption: tt.require}
+			if !tt.noSession {
+				c.session.Store(&session{sessionFlags: tt.flags})
+			}
+			if got := c.plaintextRefused(tt.encrypted); got != tt.want {
+				t.Fatalf("plaintextRefused = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

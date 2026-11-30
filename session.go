@@ -278,9 +278,6 @@ func (s *session) checkFinalResponse(flags uint16, pkt []byte) error {
 		}
 	}
 
-	if (flags&unsigned != 0) != (s.sessionFlags&unsigned != 0) {
-		return &InvalidResponseError{"session flags changed in the final session setup response"}
-	}
 	// The server asks for encrypted traffic, but no cipher was negotiated (or
 	// the session is guest/anonymous and has no keys): the client cannot comply.
 	if flags&smb2.SMB2_SESSION_FLAG_ENCRYPT_DATA != 0 && (s.encrypter == nil || s.decrypter == nil) {
@@ -434,6 +431,9 @@ func (s *session) verify(pkt []byte) (ok bool) {
 // encrypt encrypts pkt into c. len(c) must equal 52+len(pkt)+16.
 // Returns the wire-ready packet (c re-sliced to exclude the trailing tag).
 func (s *session) encrypt(pkt, c []byte) ([]byte, error) {
+	if s.encrypter == nil {
+		return nil, &InternalError{"no cipher for the session"}
+	}
 	t := smb2.TransformCodec(c)
 
 	t.SetProtocolId()
@@ -457,6 +457,9 @@ func (s *session) encrypt(pkt, c []byte) ([]byte, error) {
 // len(EncryptedData)+len(Signature) bytes; decrypt copies the
 // ciphertext and tag into c and decrypts in-place.
 func (s *session) decrypt(pkt, c []byte) ([]byte, error) {
+	if s.decrypter == nil {
+		return nil, &InternalError{"no cipher for the session"}
+	}
 	t := smb2.TransformCodec(pkt)
 
 	c = c[:0]

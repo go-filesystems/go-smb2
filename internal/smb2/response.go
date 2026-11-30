@@ -218,7 +218,7 @@ func (r SymbolicLinkErrorResponseDecoder) IsInvalid() bool {
 		return true
 	}
 
-	tlen := int(r.SymLinkLength())
+	tlen := uint64(r.SymLinkLength()) // 64 bits: 4+tlen must not wrap on 32-bit platforms
 	rlen := int(r.ReparseDataLength())
 	soff := int(r.SubstituteNameOffset())
 	slen := int(r.SubstituteNameLength())
@@ -229,11 +229,11 @@ func (r SymbolicLinkErrorResponseDecoder) IsInvalid() bool {
 		return true
 	}
 
-	if len(r) < 4+tlen {
+	if uint64(len(r)) < 4+tlen {
 		return true
 	}
 
-	if tlen < 12+rlen {
+	if tlen < 12+uint64(rlen) {
 		return true
 	}
 
@@ -289,15 +289,13 @@ func (r SymbolicLinkErrorResponseDecoder) PathBuffer() []byte {
 }
 
 func (r SymbolicLinkErrorResponseDecoder) SubstituteName(mc utf16le.MapChars) string {
-	off := r.SubstituteNameOffset()
-	len := r.SubstituteNameLength()
-	return utf16le.Decode(r.PathBuffer()[off:off+len], mc)
+	off := int(r.SubstituteNameOffset())
+	return utf16le.Decode(r.PathBuffer()[off:off+int(r.SubstituteNameLength())], mc)
 }
 
 func (r SymbolicLinkErrorResponseDecoder) PrintName(mc utf16le.MapChars) string {
-	off := r.PrintNameOffset()
-	len := r.PrintNameLength()
-	return utf16le.Decode(r.PathBuffer()[off:off+len], mc)
+	off := int(r.PrintNameOffset())
+	return utf16le.Decode(r.PathBuffer()[off:off+int(r.PrintNameLength())], mc)
 }
 
 func (r SymbolicLinkErrorResponseDecoder) SplitUnparsedPath(name string) (string, string) {

@@ -120,6 +120,9 @@ func (s *Session) Seal(dst, plaintext []byte, seqNum uint32) ([]byte, uint32) {
 }
 
 func (s *Session) Unseal(dst, ciphertext []byte, seqNum uint32) ([]byte, uint32, error) {
+	if len(ciphertext) < 16 {
+		return nil, 0, errors.New("message shorter than its signature")
+	}
 	ret, plaintext := sliceForAppend(dst, len(ciphertext)-16)
 
 	switch {

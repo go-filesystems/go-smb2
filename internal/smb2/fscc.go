@@ -173,15 +173,13 @@ func (c SymbolicLinkReparseDataBufferDecoder) PathBuffer() []byte {
 }
 
 func (c SymbolicLinkReparseDataBufferDecoder) SubstituteName(mc utf16le.MapChars) string {
-	off := c.SubstituteNameOffset()
-	len := c.SubstituteNameLength()
-	return utf16le.Decode(c.PathBuffer()[off:off+len], mc)
+	off := int(c.SubstituteNameOffset())
+	return utf16le.Decode(c.PathBuffer()[off:off+int(c.SubstituteNameLength())], mc)
 }
 
 func (c SymbolicLinkReparseDataBufferDecoder) PrintName(mc utf16le.MapChars) string {
-	off := c.PrintNameOffset()
-	len := c.PrintNameLength()
-	return utf16le.Decode(c.PathBuffer()[off:off+len], mc)
+	off := int(c.PrintNameOffset())
+	return utf16le.Decode(c.PathBuffer()[off:off+int(c.PrintNameLength())], mc)
 }
 
 type SrvRequestResumeKeyResponseDecoder []byte

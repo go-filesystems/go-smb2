@@ -121,7 +121,90 @@ func FuzzResponseDecoders(f *testing.F) {
 		if failure := exerciseDecoder(reflect.ValueOf(d), 2); failure != "" {
 			t.Fatal(failure)
 		}
+		if n, ok := d.(NegotiateResponseDecoder); ok && !n.IsInvalid() {
+			if failure := exerciseContextList(n.NegotiateContextList()); failure != "" {
+				t.Fatal(failure)
+			}
+		}
 	})
+}
+
+// exerciseContextList follows the []byte a negotiate response hands out, the
+// way the client does: context by context, then the data of each context.
+func exerciseContextList(list []byte) (failure string) {
+	defer func() {
+		if r := recover(); r != nil {
+			failure = fmt.Sprintf("negotiate context list panicked on a value IsInvalid accepts: %v", r)
+		}
+	}()
+	for count := 0; count < 8 && len(list) > 0; count++ {
+		ctx := NegotiateContextDecoder(list)
+		if ctx.IsInvalid() {
+			return ""
+		}
+		data := ctx.Data()
+		if h := HashContextDataDecoder(data); !h.IsInvalid() {
+			_, _ = h.HashAlgorithms(), h.Salt()
+		}
+		if c := CipherContextDataDecoder(data); !c.IsInvalid() {
+			_ = c.Ciphers()
+		}
+		off := ctx.Next()
+		if off > len(list) {
+			return ""
+		}
+		list = list[off:]
+	}
+	return ""
+}
+
+// A negotiate context whose 16-bit DataLength added to the header size wraps
+// in 16 bits. IsInvalid computes in int and accepts it.
+func TestNegotiateContextDataLengthDoesNotWrap(t *testing.T) {
+	ctx := make([]byte, 0x10000)
+	le.PutUint16(ctx[0:], SMB2_PREAUTH_INTEGRITY_CAPABILITIES)
+	le.PutUint16(ctx[2:], 0xfff8)
+	d := NegotiateContextDecoder(ctx)
+	if d.IsInvalid() {
+		t.Fatal("context refused")
+	}
+	if got := len(d.Data()); got != 0xfff8 {
+		t.Fatalf("Data length = %d, want %d", got, 0xfff8)
+	}
+}
+
+// The salt starts after HashAlgorithmCount 16-bit algorithms: that offset does
+// not fit in 16 bits.
+func TestHashContextSaltOffsetDoesNotWrap(t *testing.T) {
+	h := make([]byte, 4+0x8000*2+8)
+	le.PutUint16(h[0:], 0x8000)
+	le.PutUint16(h[2:], 8)
+	copy(h[len(h)-8:], "saltsalt")
+	d := HashContextDataDecoder(h)
+	if d.IsInvalid() {
+		t.Fatal("context refused")
+	}
+	if got := string(d.Salt()); got != "saltsalt" {
+		t.Fatalf("Salt = %q", got)
+	}
+}
+
+// The same through the whole chain a negotiate response takes.
+func TestNegotiateResponseWithMaximalContext(t *testing.T) {
+	r := make([]byte, 64+0x10000)
+	le.PutUint16(r[0:], 65)
+	le.PutUint16(r[6:], 1)    // NegotiateContextCount
+	le.PutUint32(r[60:], 128) // NegotiateContextOffset, relative to the packet
+	d := NegotiateResponseDecoder(r)
+	list := d.NegotiateContextList()
+	if list == nil {
+		t.Fatal("no context list")
+	}
+	le.PutUint16(list[0:], SMB2_PREAUTH_INTEGRITY_CAPABILITIES)
+	le.PutUint16(list[2:], 0xfff8)
+	if f := exerciseContextList(list); f != "" {
+		t.Fatal(f)
+	}
 }
 
 // TestSecurityBufferOffsetWraps: offset and length are both 16-bit; their sum
@@ -133,7 +216,7 @@ func TestSecurityBufferOffsetWraps(t *testing.T) {
 	le.PutUint16(r[6:], 0xffff)
 	d := SessionSetupResponseDecoder(r)
 	if d.IsInvalid() {
-		t.Skip("refused by IsInvalid")
+		t.Fatal("the response is refused by IsInvalid, so the test would check nothing")
 	}
 	if b := d.SecurityBuffer(); len(b) != 0xffff {
 		t.Fatalf("SecurityBuffer length = %d, want 65535", len(b))
@@ -188,9 +271,24 @@ func TestNegotiateSecurityBufferOffsetWraps(t *testing.T) {
 	le.PutUint16(r[58:], 0xffff)
 	d := NegotiateResponseDecoder(r)
 	if d.IsInvalid() {
-		t.Skip("refused by IsInvalid")
+		t.Fatal("the response is refused by IsInvalid, so the test would check nothing")
 	}
 	_ = d.SecurityBuffer() // must not panic
+}
+
+// A symbolic link error response whose 32-bit SymLinkLength added to 4 wraps
+// where int is 32 bits wide: the check is made in 64 bits.
+func TestSymbolicLinkErrorLengthDoesNotWrap(t *testing.T) {
+	r := make([]byte, 64)
+	le.PutUint32(r[0:], 0xfffffffd) // SymLinkLength: 4+tlen wraps to 1 in 32 bits
+	le.PutUint32(r[4:], 0x4c4d5953)
+	le.PutUint32(r[8:], IO_REPARSE_TAG_SYMLINK)
+	le.PutUint16(r[12:], 0xffff) // ReparseDataLength
+	le.PutUint16(r[18:], 0x1000) // SubstituteNameLength
+	d := SymbolicLinkErrorResponseDecoder(r)
+	if !d.IsInvalid() {
+		t.Fatal("a symbolic link error response claiming 4 GiB in 64 bytes was accepted")
+	}
 }
 
 // TestShortFsccOutputsAreInvalid: IsInvalid is the validity check itself and
