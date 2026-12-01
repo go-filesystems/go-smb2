@@ -25,7 +25,7 @@ jobs:
         cp ./.github/client_conf.json ./
         go test -v -race ./...
     - run: |
-        go install honnef.co/go/tools/cmd/staticcheck@latest
+        go -C "${{ github.workspace }}/tools/govulncheck" install honnef.co/go/tools/cmd/staticcheck
         staticcheck ./...
   test_windows:
     strategy:
