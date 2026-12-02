@@ -355,6 +355,23 @@ func parseAvPairs(bs []byte) (pairs map[uint16][]byte, ok bool) {
 			return nil, false
 		}
 
+		// [MS-NLMP] 2.2.2.1: fixed-size values. The encoder reads MsvAvFlags as
+		// a 32-bit value and the timestamp is copied as 64 bits.
+		switch id {
+		case MsvAvFlags:
+			if n != 4 {
+				return nil, false
+			}
+		case MsvAvTimestamp:
+			if n != 8 {
+				return nil, false
+			}
+		case MsvAvChannelBindings:
+			if n != 16 {
+				return nil, false
+			}
+		}
+
 		pairs[id] = bs[4 : 4+n]
 
 		bs = bs[4+n:]

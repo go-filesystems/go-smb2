@@ -218,7 +218,7 @@ func (r SymbolicLinkErrorResponseDecoder) IsInvalid() bool {
 		return true
 	}
 
-	tlen := int(r.SymLinkLength())
+	tlen := uint64(r.SymLinkLength()) // 64 bits: 4+tlen must not wrap on 32-bit platforms
 	rlen := int(r.ReparseDataLength())
 	soff := int(r.SubstituteNameOffset())
 	slen := int(r.SubstituteNameLength())
@@ -229,11 +229,11 @@ func (r SymbolicLinkErrorResponseDecoder) IsInvalid() bool {
 		return true
 	}
 
-	if len(r) < 4+tlen {
+	if uint64(len(r)) < 4+tlen {
 		return true
 	}
 
-	if tlen < 12+rlen {
+	if tlen < 12+uint64(rlen) {
 		return true
 	}
 
@@ -289,15 +289,13 @@ func (r SymbolicLinkErrorResponseDecoder) PathBuffer() []byte {
 }
 
 func (r SymbolicLinkErrorResponseDecoder) SubstituteName(mc utf16le.MapChars) string {
-	off := r.SubstituteNameOffset()
-	len := r.SubstituteNameLength()
-	return utf16le.Decode(r.PathBuffer()[off:off+len], mc)
+	off := int(r.SubstituteNameOffset())
+	return utf16le.Decode(r.PathBuffer()[off:off+int(r.SubstituteNameLength())], mc)
 }
 
 func (r SymbolicLinkErrorResponseDecoder) PrintName(mc utf16le.MapChars) string {
-	off := r.PrintNameOffset()
-	len := r.PrintNameLength()
-	return utf16le.Decode(r.PathBuffer()[off:off+len], mc)
+	off := int(r.PrintNameOffset())
+	return utf16le.Decode(r.PathBuffer()[off:off+int(r.PrintNameLength())], mc)
 }
 
 func (r SymbolicLinkErrorResponseDecoder) SplitUnparsedPath(name string) (string, string) {
@@ -478,9 +476,7 @@ func (r NegotiateResponseDecoder) SecurityBuffer() []byte {
 	if off < 64+64 {
 		return nil
 	}
-	off -= 64
-	len := r.SecurityBufferLength()
-	return r[off : off+len]
+	return bufferAt(r, int(off)-64, int(r.SecurityBufferLength()))
 }
 
 // From SMB311
@@ -496,6 +492,9 @@ func (r NegotiateResponseDecoder) NegotiateContextOffset() uint32 {
 func (r NegotiateResponseDecoder) NegotiateContextList() []byte {
 	off := r.NegotiateContextOffset()
 	if off < 64 {
+		return nil
+	}
+	if uint64(off)-64 > uint64(len(r)) {
 		return nil
 	}
 	return r[off-64:]
@@ -584,9 +583,7 @@ func (r SessionSetupResponseDecoder) SecurityBuffer() []byte {
 	if off < 8+64 {
 		return nil
 	}
-	off -= 64
-	len := r.SecurityBufferLength()
-	return r[off : off+len]
+	return bufferAt(r, int(off)-64, int(r.SecurityBufferLength()))
 }
 
 // ----------------------------------------------------------------------------
@@ -957,9 +954,7 @@ func (r CreateResponseDecoder) CreateContexts() []byte {
 	if off < 88+64 {
 		return nil
 	}
-	off -= 64
-	len := r.CreateContextsLength()
-	return r[off : off+len]
+	return bufferAt(r, int(off)-64, int(r.CreateContextsLength()))
 }
 
 // ----------------------------------------------------------------------------
@@ -1369,9 +1364,7 @@ func (r IoctlResponseDecoder) Input() []byte {
 	if off < 64+48 {
 		return nil
 	}
-	off -= 64
-	len := r.InputCount()
-	return r[off : off+len]
+	return bufferAt(r, int(off)-64, int(r.InputCount()))
 }
 
 func (r IoctlResponseDecoder) Output() []byte {
@@ -1379,9 +1372,7 @@ func (r IoctlResponseDecoder) Output() []byte {
 	if off < 64+48 {
 		return nil
 	}
-	off -= 64
-	len := r.OutputCount()
-	return r[off : off+len]
+	return bufferAt(r, int(off)-64, int(r.OutputCount()))
 }
 
 // ----------------------------------------------------------------------------
@@ -1590,4 +1581,14 @@ func (r SetInfoResponseDecoder) IsInvalid() bool {
 
 func (r SetInfoResponseDecoder) StructureSize() uint16 {
 	return le.Uint16(r[:2])
+}
+
+// bufferAt returns b[off : off+n] computed in int, or nil when the range does
+// not lie inside b. Offsets and lengths come off the wire in 16 or 32 bits
+// and their sum must never be taken in that width.
+func bufferAt(b []byte, off, n int) []byte {
+	if off < 0 || n < 0 || off > len(b) || n > len(b)-off {
+		return nil
+	}
+	return b[off : off+n]
 }

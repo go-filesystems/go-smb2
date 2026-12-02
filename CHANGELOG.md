@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased (planned v0.2.0)
+
+- Session setup: the final SESSION_SETUP response is now checked like the
+  first. A guest or anonymous session is refused when signing is required, the
+  final flags may not change whether the session can sign, and the final
+  response signature is verified (MS-SMB2 3.2.5.3.1; a SMB 3.1.1 final response
+  must be signed). A server that sets SMB2_SESSION_FLAG_ENCRYPT_DATA on a
+  session with no cipher is refused with an error.
+- Decoders: security buffer, create context, ioctl and negotiate context
+  accessors bound offset and length in a wider type, and the FSCC decoders
+  `SrvRequestResumeKeyResponse`, `FileDirectoryInformation` and
+  `FileQuotaInformation` check their minimum length in `IsInvalid`.
+- A share flagged SMB2_SHAREFLAG_ENCRYPT_DATA on a session with no cipher is
+  refused at tree connect, and `encrypt`/`decrypt` return an error without a
+  cipher. A plaintext response on a session whose server set
+  SMB2_SESSION_FLAG_ENCRYPT_DATA is refused, as is a plaintext response to a
+  request made on a share flagged SMB2_SHAREFLAG_ENCRYPT_DATA (decided from the
+  request's tree, not from the TreeId in the response).
+- Negotiate context `Data`, hash context `Salt` and the symbolic link reparse
+  decoders compute offsets and lengths in a wider type (16-bit and 32-bit wraps).
+- NTLM: fixed-size AV pairs (MsvAvFlags, MsvAvTimestamp, MsvAvChannelBindings)
+  are checked for their length; `Unseal` refuses a message shorter than its
+  signature.
+- srvsvc: counts read from the stub are bounded in 64 bits and by the stub length.
+- CI: a linux/386 test lane.
+- Fuzz targets for `internal/ntlm`, `internal/spnego`, `internal/msrpc`, and
+  `FuzzResponseDecoders` and `FuzzNetShareEnumAllDecode`.
+
 ## v0.1.1
 
 - Fix a data race on the shared encode/encrypt buffers: a send abandoned by its

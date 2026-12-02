@@ -57,8 +57,9 @@ func TestFileIdBothDirectoryInformationDecoderReparsePointTag(t *testing.T) {
 
 	le.PutUint32(b[56:60], FILE_ATTRIBUTE_REPARSE_POINT)
 	le.PutUint32(b[64:68], IO_REPARSE_TAG_SYMLINK)
-	require.EqualValues(IO_REPARSE_TAG_SYMLINK, c.ReparsePointTag())
-	require.EqualValues(IO_REPARSE_TAG_SYMLINK, c.EaSize(), "EaSize must still report the raw field")
+	const symlinkTag uint32 = IO_REPARSE_TAG_SYMLINK // typed: an untyped constant overflows int on 32-bit
+	require.EqualValues(symlinkTag, c.ReparsePointTag())
+	require.EqualValues(symlinkTag, c.EaSize(), "EaSize must still report the raw field")
 
 	// Without the attribute the same field is a genuine EA size, not a tag.
 	le.PutUint32(b[56:60], FILE_ATTRIBUTE_NORMAL)
@@ -90,7 +91,7 @@ func TestFileAttributeTagInformationDecoder(t *testing.T) {
 	le.PutUint32(b[4:8], IO_REPARSE_TAG_SYMLINK)
 	require.False(c.IsInvalid())
 	require.EqualValues(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_ARCHIVE, c.FileAttributes())
-	require.EqualValues(IO_REPARSE_TAG_SYMLINK, c.ReparseTag())
+	require.EqualValues(uint32(IO_REPARSE_TAG_SYMLINK), c.ReparseTag())
 
 	le.PutUint32(b[0:4], FILE_ATTRIBUTE_ARCHIVE)
 	require.Zero(c.ReparseTag(), "a tag without the reparse attribute is undefined")

@@ -173,21 +173,19 @@ func (c SymbolicLinkReparseDataBufferDecoder) PathBuffer() []byte {
 }
 
 func (c SymbolicLinkReparseDataBufferDecoder) SubstituteName(mc utf16le.MapChars) string {
-	off := c.SubstituteNameOffset()
-	len := c.SubstituteNameLength()
-	return utf16le.Decode(c.PathBuffer()[off:off+len], mc)
+	off := int(c.SubstituteNameOffset())
+	return utf16le.Decode(c.PathBuffer()[off:off+int(c.SubstituteNameLength())], mc)
 }
 
 func (c SymbolicLinkReparseDataBufferDecoder) PrintName(mc utf16le.MapChars) string {
-	off := c.PrintNameOffset()
-	len := c.PrintNameLength()
-	return utf16le.Decode(c.PathBuffer()[off:off+len], mc)
+	off := int(c.PrintNameOffset())
+	return utf16le.Decode(c.PathBuffer()[off:off+int(c.PrintNameLength())], mc)
 }
 
 type SrvRequestResumeKeyResponseDecoder []byte
 
 func (c SrvRequestResumeKeyResponseDecoder) IsInvalid() bool {
-	return uint64(len(c)) < 28+uint64(c.ContextLength())
+	return len(c) < 28 || uint64(len(c)) < 28+uint64(c.ContextLength())
 }
 
 func (c SrvRequestResumeKeyResponseDecoder) ResumeKey() []byte {
@@ -356,7 +354,7 @@ const (
 type FileDirectoryInformationDecoder []byte
 
 func (c FileDirectoryInformationDecoder) IsInvalid() bool {
-	return uint64(len(c)) < 64+uint64(c.FileNameLength())
+	return len(c) < 64 || uint64(len(c)) < 64+uint64(c.FileNameLength())
 }
 
 func (c FileDirectoryInformationDecoder) NextEntryOffset() uint32 {
@@ -587,7 +585,7 @@ func (c FileFsFullSizeInformationDecoder) BytesPerSector() uint32 {
 type FileQuotaInformationDecoder []byte
 
 func (c FileQuotaInformationDecoder) IsInvalid() bool {
-	return uint64(len(c)) < 40+uint64(c.SidLength())
+	return len(c) < 40 || uint64(len(c)) < 40+uint64(c.SidLength())
 }
 
 func (c FileQuotaInformationDecoder) NextEntryOffset() uint32 {
