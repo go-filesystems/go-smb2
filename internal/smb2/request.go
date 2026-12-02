@@ -200,7 +200,8 @@ func (r SessionSetupRequestDecoder) IsInvalid() bool {
 		return true
 	}
 
-	if len(r) < int(r.SecurityBufferOffset()+r.SecurityBufferLength())-64 {
+	// Offset and length are 16-bit: add them in int, so that the sum cannot wrap.
+	if len(r) < int(r.SecurityBufferOffset())+int(r.SecurityBufferLength())-64 {
 		return true
 	}
 
@@ -240,13 +241,14 @@ func (r SessionSetupRequestDecoder) SecurityBufferLength() uint16 {
 }
 
 func (r SessionSetupRequestDecoder) SecurityBuffer() []byte {
-	off := r.SecurityBufferOffset()
+	// Offset and length are 16-bit: add them in int, so that the sum cannot wrap.
+	off := int(r.SecurityBufferOffset())
 	if off < 64+24 {
 		return nil
 	}
 	off -= 64
-	len := r.SecurityBufferLength()
-	return r[off : off+len]
+	n := int(r.SecurityBufferLength())
+	return r[off : off+n]
 }
 
 // ----------------------------------------------------------------------------

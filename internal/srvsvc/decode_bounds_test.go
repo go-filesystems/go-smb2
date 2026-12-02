@@ -48,20 +48,53 @@ func TestEntryCountFits(t *testing.T) {
 		entrySize int
 		want      bool
 	}{
-		{0, 0, 12, true},
-		{1, 24, 12, true},
+		{0, 12, 12, true},
+		{0, 11, 12, false}, // no room for the fields after the entries
+		{1, 24, 12, true},  // the array, and nothing for strings
 		{1, 23, 12, false},
-		{0x40000000, 1 << 24, 12, false},   // 2^30*12 wraps to 0 in 32 bits
-		{0x15555556, 1 << 24, 12, false},   // 2^32/12+1
-		{0xffffffff, 1 << 30, 4, false},    // no stub is that large
-		{1 << 20, 1 << 24, 4, true},        // 16 MiB hold 1M level 0 entries
-		{(1 << 20) + 1, 1 << 24, 4, false}, // one more does not
+		{0x40000000, 1 << 24, 12, false}, // 2^30*12 wraps to 0 in 32 bits
+		{0x15555556, 1 << 24, 12, false}, // 2^32/12+1
+		{0xffffffff, 1 << 30, 4, false},  // no stub is that large
+		{1 << 20, 1<<22 + trailerSize, 4, true},
+		{(1 << 20) + 1, 1<<22 + trailerSize, 4, false}, // one more does not
 		{1, -1, 4, false},
 		{1, 100, 0, false},
 	} {
 		if got := entryCountFits(tt.count, tt.remaining, tt.entrySize); got != tt.want {
 			t.Errorf("entryCountFits(%#x, %d, %d) = %v, want %v", tt.count, tt.remaining, tt.entrySize, got, tt.want)
 		}
+	}
+}
+
+// A name or remark whose referent is NULL is not in the stub (C706 section
+// 14.3.4.2: a NULL pointer has no referent), so a valid reply may hold entries
+// and no strings at all.
+func TestDecodeNullNameReferents(t *testing.T) {
+	cases := map[string]struct {
+		stub  []byte
+		count int
+		types []uint32
+	}{
+		// level, switch, container, count, array, max, entries, total, resume, status
+		"level 1": {stub(1, 1, 1, 2, 1, 2, 0, 2, 0, 0, 3, 0, 2, 0, 0), 2, []uint32{2, 3}},
+		"level 0": {stub(0, 0, 1, 3, 1, 3, 0, 0, 0, 3, 0, 0), 3, []uint32{0, 0, 0}},
+	}
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			shares, ret, ok := NetShareEnumAllResponseDecoder(tt.stub).Decode()
+			if !ok || ret != 0 || len(shares) != tt.count {
+				t.Fatalf("Decode = %v, %d, %v; want %d shares", shares, ret, ok, tt.count)
+			}
+			for i, s := range shares {
+				if s.Name != "" || s.Comment != "" || s.Type != tt.types[i] {
+					t.Errorf("share %d = %+v", i, s)
+				}
+			}
+			// The same stub without its last word is truncated, not valid.
+			if _, _, ok := NetShareEnumAllResponseDecoder(tt.stub[:len(tt.stub)-4]).Decode(); ok {
+				t.Error("a truncated stub was accepted")
+			}
+		})
 	}
 }
 

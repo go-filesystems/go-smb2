@@ -56,6 +56,9 @@ var responseDecoders = []func([]byte) any{
 	func(b []byte) any { return SidDecoder(b) },
 	func(b []byte) any { return PacketCodec(b) },
 	func(b []byte) any { return TransformCodec(b) },
+	// A request decoder, appended last so that the committed corpus keeps its
+	// meaning: the client does not decode requests, but the contract is the same.
+	func(b []byte) any { return SessionSetupRequestDecoder(b) },
 }
 
 // exerciseDecoder calls every accessor of a decoder that says it is valid, and
@@ -220,6 +223,51 @@ func TestSecurityBufferOffsetWraps(t *testing.T) {
 	}
 	if b := d.SecurityBuffer(); len(b) != 0xffff {
 		t.Fatalf("SecurityBuffer length = %d, want 65535", len(b))
+	}
+}
+
+// The request side is not reachable today (the client only encodes requests),
+// but its decoders share the contract: offset and length are 16-bit, and their
+// sum must be taken in int.
+func TestSessionSetupRequestSecurityBufferSumDoesNotWrap(t *testing.T) {
+	// MS-SMB2 2.2.5: SecurityBufferOffset is relative to the start of the packet
+	// header, and the decoder starts after the 64-byte header.
+	req := func(size int, off, n uint16) SessionSetupRequestDecoder {
+		b := make([]byte, size)
+		le.PutUint16(b[0:], 25)
+		le.PutUint16(b[12:], off)
+		le.PutUint16(b[14:], n)
+		return SessionSetupRequestDecoder(b)
+	}
+	// 0xfff0+0x20 wraps to 0x10 in 16 bits: the old check accepted 100 bytes.
+	if !req(100, 0xfff0, 0x20).IsInvalid() {
+		t.Error("a buffer ending at 65552 was accepted in a 100-byte request")
+	}
+	if !req(70000, 0xffff, 0xffff).IsInvalid() {
+		t.Error("a buffer ending at 131070 was accepted in a 70000-byte request")
+	}
+	if d := req(0xfff0+0x20-64, 0xfff0, 0x20); d.IsInvalid() {
+		t.Error("a request that holds the whole buffer was refused")
+	} else if got := len(d.SecurityBuffer()); got != 0x20 {
+		t.Errorf("SecurityBuffer length = %d, want 32", got)
+	}
+	// Whatever IsInvalid accepts, SecurityBuffer must not panic on.
+	for _, off := range []uint16{0, 88, 0x1000, 0xfff0, 0xffff} {
+		for _, n := range []uint16{0, 1, 0x20, 0xffff} {
+			for _, size := range []int{24, 100, 0x10000, 0x20000} {
+				d := req(size, off, n)
+				func() {
+					defer func() {
+						if p := recover(); p != nil {
+							t.Errorf("SecurityBuffer panicked for size %d off %#x len %#x: %v", size, off, n, p)
+						}
+					}()
+					if !d.IsInvalid() {
+						_ = d.SecurityBuffer()
+					}
+				}()
+			}
+		}
 	}
 }
 
