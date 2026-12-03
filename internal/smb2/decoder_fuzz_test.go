@@ -59,6 +59,14 @@ var responseDecoders = []func([]byte) any{
 	// A request decoder, appended last so that the committed corpus keeps its
 	// meaning: the client does not decode requests, but the contract is the same.
 	func(b []byte) any { return SessionSetupRequestDecoder(b) },
+	func(b []byte) any { return TreeConnectRequestDecoder(b) },
+	func(b []byte) any { return CreateRequestDecoder(b) },
+	func(b []byte) any { return ReadRequestDecoder(b) },
+	func(b []byte) any { return WriteRequestDecoder(b) },
+	func(b []byte) any { return IoctlRequestDecoder(b) },
+	func(b []byte) any { return QueryDirectoryRequestDecoder(b) },
+	func(b []byte) any { return QueryInfoRequestDecoder(b) },
+	func(b []byte) any { return SetInfoRequestDecoder(b) },
 }
 
 // exerciseDecoder calls every accessor of a decoder that says it is valid, and
@@ -268,6 +276,80 @@ func TestSessionSetupRequestSecurityBufferSumDoesNotWrap(t *testing.T) {
 				}()
 			}
 		}
+	}
+}
+
+// Every request decoder that sums an offset and a length: the sum is made in
+// 64 bits, so that it cannot wrap in 16 or 32 bits (MS-SMB2 2.2.x: offsets are
+// relative to the start of the packet header).
+func TestRequestBufferSumsDoNotWrap(t *testing.T) {
+	type field struct{ pos, size int }
+	tests := []struct {
+		name     string
+		decoder  func([]byte) interface{ IsInvalid() bool }
+		structSz uint16
+		off, len field
+		// a pair whose sum wraps in its own width, and a pair that fits in 100 bytes
+		wrapOff, wrapLen uint64
+	}{
+		{"TreeConnect path", func(b []byte) interface{ IsInvalid() bool } { return TreeConnectRequestDecoder(b) }, 9, field{4, 2}, field{6, 2}, 0xfff0, 0x20},
+		{"Create name", func(b []byte) interface{ IsInvalid() bool } { return CreateRequestDecoder(b) }, 57, field{44, 2}, field{46, 2}, 0xfff8, 0x20},
+		{"Create contexts", func(b []byte) interface{ IsInvalid() bool } { return CreateRequestDecoder(b) }, 57, field{48, 4}, field{52, 4}, 0xfffffff8, 0x20},
+		{"Read channel info", func(b []byte) interface{ IsInvalid() bool } { return ReadRequestDecoder(b) }, 49, field{44, 2}, field{46, 2}, 0xfff0, 0x20},
+		{"Write channel info", func(b []byte) interface{ IsInvalid() bool } { return WriteRequestDecoder(b) }, 49, field{40, 2}, field{42, 2}, 0xfff0, 0x20},
+		{"Write data", func(b []byte) interface{ IsInvalid() bool } { return WriteRequestDecoder(b) }, 49, field{2, 2}, field{4, 4}, 0xffff, 0xffffff01},
+		{"Ioctl input", func(b []byte) interface{ IsInvalid() bool } { return IoctlRequestDecoder(b) }, 57, field{24, 4}, field{28, 4}, 0xfffffff0, 0x20},
+		{"QueryDirectory name", func(b []byte) interface{ IsInvalid() bool } { return QueryDirectoryRequestDecoder(b) }, 33, field{24, 2}, field{26, 2}, 0xfff0, 0x20},
+		{"QueryInfo input", func(b []byte) interface{ IsInvalid() bool } { return QueryInfoRequestDecoder(b) }, 41, field{8, 2}, field{12, 4}, 0xffff, 0xffffff01},
+		{"SetInfo buffer", func(b []byte) interface{ IsInvalid() bool } { return SetInfoRequestDecoder(b) }, 33, field{8, 2}, field{4, 4}, 0xffff, 0xffffff01},
+		{"SessionSetup security buffer", func(b []byte) interface{ IsInvalid() bool } { return SessionSetupRequestDecoder(b) }, 25, field{12, 2}, field{14, 2}, 0xfff0, 0x20},
+	}
+	put := func(b []byte, f field, v uint64) {
+		if f.size == 2 {
+			le.PutUint16(b[f.pos:], uint16(v))
+		} else {
+			le.PutUint32(b[f.pos:], uint32(v))
+		}
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			build := func(off, n uint64) interface{ IsInvalid() bool } {
+				b := make([]byte, 100)
+				le.PutUint16(b[0:], tt.structSz)
+				put(b, tt.off, off)
+				put(b, tt.len, n)
+				return tt.decoder(b)
+			}
+			defer func() {
+				if p := recover(); p != nil {
+					t.Fatalf("IsInvalid panicked: %v", p)
+				}
+			}()
+			if !build(tt.wrapOff, tt.wrapLen).IsInvalid() {
+				t.Errorf("offset %#x length %#x in a 100-byte request was accepted: the sum wrapped", tt.wrapOff, tt.wrapLen)
+			}
+			if tt.name != "Read channel info" && build(88, 20).IsInvalid() {
+				t.Error("a buffer that lies inside the request was refused")
+			}
+		})
+	}
+}
+
+// The path of a tree connect request, whose sum used to wrap in its accessor.
+func TestTreeConnectPathDoesNotPanic(t *testing.T) {
+	for _, tt := range []struct{ off, n uint16 }{{0xfff0, 0x20}, {72, 0xffff}, {0xffff, 0xffff}, {72, 8}} {
+		b := make([]byte, 100)
+		le.PutUint16(b[0:], 9)
+		le.PutUint16(b[4:], tt.off)
+		le.PutUint16(b[6:], tt.n)
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Errorf("Path panicked for off %#x len %#x: %v", tt.off, tt.n, p)
+				}
+			}()
+			_ = TreeConnectRequestDecoder(b).Path(0)
+		}()
 	}
 }
 
