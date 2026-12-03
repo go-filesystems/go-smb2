@@ -216,17 +216,24 @@ func (c *Session) netShareEnum() ([]srvsvc.ShareInfo1, error) {
 		return nil, &os.PathError{Op: op, Path: f.name, Err: err}
 	}
 
+	return decodeShareEnum(stub, level, op, f.name)
+}
+
+// decodeShareEnum decodes the stub of a NetrShareEnum response to a request of
+// the given level. Its errors are *os.PathError of op and name.
+func decodeShareEnum(stub []byte, level srvsvc.ShareInfoLevel, op, name string) ([]srvsvc.ShareInfo1, error) {
 	d := srvsvc.NetShareEnumAllResponseDecoder(stub)
+	// The level is checked first: Decode allocates for the entries of its own
+	// level, which may not be the one that was requested.
+	if got, hasLevel := d.Level(); hasLevel && got != level {
+		return nil, &os.PathError{Op: op, Path: name, Err: &InvalidResponseError{fmt.Sprintf("net share enum response has level %d, requested %d", got, level)}}
+	}
 	shares, rv, ok := d.Decode()
 	if !ok {
-		return nil, &os.PathError{Op: op, Path: f.name, Err: &InvalidResponseError{"broken net share enum response format"}}
-	}
-	if got, _ := d.Level(); got != level {
-		return nil, &os.PathError{Op: op, Path: f.name, Err: &InvalidResponseError{fmt.Sprintf("net share enum response has level %d, requested %d", got, level)}}
+		return nil, &os.PathError{Op: op, Path: name, Err: &InvalidResponseError{"broken net share enum response format"}}
 	}
 	if rv != 0 {
-		return nil, &os.PathError{Op: op, Path: f.name, Err: fmt.Errorf("NetrShareEnum returned error 0x%08x", rv)}
+		return nil, &os.PathError{Op: op, Path: name, Err: fmt.Errorf("NetrShareEnum returned error 0x%08x", rv)}
 	}
-
 	return shares, nil
 }

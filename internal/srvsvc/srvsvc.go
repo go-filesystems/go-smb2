@@ -15,6 +15,7 @@ package srvsvc
 
 import (
 	"encoding/binary"
+	"unsafe"
 
 	"github.com/go-filesystems/go-smb2/internal/utf16le"
 )
@@ -217,29 +218,40 @@ func (c NetShareEnumAllResponseDecoder) Decode() (shares []ShareInfo1, returnVal
 				return nil, 0, false
 			}
 
+			// The array is in the stub, so the strings it announces can be
+			// counted before anything is allocated for it.
+			if !stringsFit(c[r.off:], count, entrySize) {
+				return nil, 0, false
+			}
+
 			fixed := r.off
 			r.off += int(count) * entrySize
-			shares = make([]ShareInfo1, count)
+			// stringsFit has bounded count by the stub, in memory as well as
+			// in bytes, so the capacity is exact: growing the slice by
+			// append would allocate more in total, not less.
+			shares = make([]ShareInfo1, 0, count)
 
 			// The strings follow the array of fixed parts, in element order:
 			// name[0], remark[0], name[1], remark[1], ...
-			for i := range shares {
+			for i := 0; i < int(count); i++ {
 				entry := c[fixed+i*entrySize:]
 
+				var s ShareInfo1
 				namePtr := le.Uint32(entry[0:4])
 				var remarkPtr uint32
 				if entrySize == 12 {
-					shares[i].Type = le.Uint32(entry[4:8])
+					s.Type = le.Uint32(entry[4:8])
 					remarkPtr = le.Uint32(entry[8:12])
 				}
 
 				// A string with a NULL referent ID is not present in the stub.
 				if namePtr != 0 {
-					shares[i].Name = r.readConformantVaryingString()
+					s.Name = r.readConformantVaryingString()
 				}
 				if remarkPtr != 0 {
-					shares[i].Comment = r.readConformantVaryingString()
+					s.Comment = r.readConformantVaryingString()
 				}
+				shares = append(shares, s)
 			}
 		} else if count != 0 {
 			return nil, 0, false
@@ -259,21 +271,61 @@ func (c NetShareEnumAllResponseDecoder) Decode() (shares []ShareInfo1, returnVal
 	return shares, returnValue, true
 }
 
+// entryCountFits reports whether count entries of entrySize bytes fit in
+// remaining bytes. It is computed in 64 bits, so that a count read from the stub
+// cannot wrap on a 32-bit platform, and it bounds the allocation made for count
+// by the length of the stub. It does not count the strings: an entry whose name
+// and remark referents are NULL has none, so a valid stub may hold nothing but
+// the array and the fields that follow it. The string reads fail on a truncated
+// stub.
+func entryCountFits(count uint32, remaining, entrySize int) bool {
+	if remaining < trailerSize || entrySize <= 0 {
+		return false
+	}
+	return uint64(count) <= uint64(remaining-trailerSize)/uint64(entrySize)
+}
+
 // minStringSize is the smallest NDR conformant varying string: max_count,
 // offset and actual_count.
 const minStringSize = 12
 
-// entryCountFits reports whether count entries of entrySize bytes, each with at
-// least the name string that every share has, fit in remaining bytes. It is
-// computed in 64 bits, so that a count read from the stub cannot wrap on a
-// 32-bit platform, and it bounds the allocation made for count by the length of
-// the stub.
-func entryCountFits(count uint32, remaining, entrySize int) bool {
-	if remaining < 0 || entrySize <= 0 {
+// maxAllocRatio bounds what Decode allocates for the entries, in bytes per byte
+// of stub. A share with a name takes at least 24 bytes of stub for the 40 it
+// takes in memory, so a reply that names its shares is far below it; only a
+// reply made mostly of NULL referents, which carries no shares, reaches it.
+const maxAllocRatio = 4
+
+// shareInfoSize is the memory taken by one decoded entry.
+const shareInfoSize = int(unsafe.Sizeof(ShareInfo1{}))
+
+// stringsFit checks, before the entries are allocated, that a stub whose array
+// of count entries of entrySize bytes starts at the beginning of arr is large
+// enough for the strings the array announces: each non-NULL referent is followed
+// by a string of at least minStringSize bytes, and the fixed tail follows them.
+// It also bounds the memory that the entries take by maxAllocRatio times the
+// length of the stub. The caller has checked, with entryCountFits, that the
+// array itself is inside arr.
+func stringsFit(arr []byte, count uint32, entrySize int) bool {
+	if uint64(count)*uint64(shareInfoSize) > maxAllocRatio*uint64(len(arr)) {
 		return false
 	}
-	return uint64(count) <= uint64(remaining)/(uint64(entrySize)+minStringSize)
+	var present uint64
+	for i := uint64(0); i < uint64(count); i++ {
+		entry := arr[i*uint64(entrySize):]
+		if le.Uint32(entry[0:4]) != 0 {
+			present++
+		}
+		if entrySize == 12 && le.Uint32(entry[8:12]) != 0 {
+			present++
+		}
+	}
+	need := uint64(count)*uint64(entrySize) + present*minStringSize + trailerSize
+	return need <= uint64(len(arr))
 }
+
+// trailerSize is the smallest tail of the stub, after the entries: TotalEntries,
+// the ResumeHandle referent (NULL) and the return value.
+const trailerSize = 12
 
 // A stubReader reads NDR values from b in order, starting at off. Once a read
 // extends past the end of b, ok is false and every later read returns a zero
