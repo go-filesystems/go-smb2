@@ -7,6 +7,7 @@ package smb2
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/go-filesystems/go-smb2/internal/smb2"
@@ -17,11 +18,18 @@ func isInvalidResponse(err error) bool {
 	return errors.As(err, &e)
 }
 
+// refusedWith reports whether err is an InvalidResponseError carrying msg, so
+// that a refusal raised later in the exchange cannot stand in for the one
+// under test.
+func refusedWith(err error, msg string) bool {
+	return isInvalidResponse(err) && strings.Contains(err.Error(), msg)
+}
+
 // A server that advertises neither SIGNING_ENABLED nor SIGNING_REQUIRED cannot
 // sign: refused by default, accepted only with the explicit opt-out.
 func TestDefaultRefusesServerWithoutSigning(t *testing.T) {
 	srv := &setupServer{dialect: smb2.SMB210, noSigningMode: true}
-	if _, err := setupDial(t, srv, Negotiator{}); !isInvalidResponse(err) {
+	if _, err := setupDial(t, srv, Negotiator{}); !refusedWith(err, "does not support message signing") {
 		t.Fatalf("a server without signing support was accepted by default: %v", err)
 	}
 	srv = &setupServer{dialect: smb2.SMB210, noSigningMode: true}
@@ -105,7 +113,7 @@ func TestNegotiateRefusesUnofferedDialect(t *testing.T) {
 	err := dialNegotiate(t, func() *smb2.NegotiateResponse {
 		return baseNegotiate(0x0999, 0)
 	}, false)
-	if !isInvalidResponse(err) {
+	if !refusedWith(err, "was not offered") {
 		t.Fatalf("an unoffered dialect was accepted: %v", err)
 	}
 }
@@ -114,9 +122,12 @@ func TestNegotiateRefusesUnofferedDialect(t *testing.T) {
 // unbound to the negotiate exchange: refused.
 func TestNegotiate311WithoutPreauthRefused(t *testing.T) {
 	err := dialNegotiate(t, func() *smb2.NegotiateResponse {
-		return baseNegotiate(smb2.SMB311, smb2.SMB2_GLOBAL_CAP_LARGE_MTU)
+		// a well-formed 3.1.1 response carrying a cipher context only
+		r := baseNegotiate(smb2.SMB311, smb2.SMB2_GLOBAL_CAP_LARGE_MTU)
+		r.Contexts = []smb2.Encoder{&smb2.CipherContext{Ciphers: []uint16{smb2.AES128GCM}}}
+		return r
 	}, false)
-	if !isInvalidResponse(err) {
+	if !refusedWith(err, "without pre-authentication integrity") {
 		t.Fatalf("a 3.1.1 negotiate without preauth integrity was accepted: %v", err)
 	}
 }
