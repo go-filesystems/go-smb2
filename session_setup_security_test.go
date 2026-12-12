@@ -43,6 +43,9 @@ type setupServer struct {
 	rawFirstSetup  []byte // if set, sent as the body of the first SESSION_SETUP response
 	echoes         atomic.Int32
 	unsignedEchoes atomic.Int32
+	noSigningMode  bool // NEGOTIATE advertises neither ENABLED nor REQUIRED
+	signEchoes     bool // sign ECHO responses
+	badEchoSig     bool // ... with a wrong signature
 }
 
 func (s *setupServer) serve(c net.Conn) {
@@ -67,9 +70,13 @@ func (s *setupServer) serve(c net.Conn) {
 		final := false
 		switch p.Command() {
 		case smb2.SMB2_NEGOTIATE:
+			mode := uint16(smb2.SMB2_NEGOTIATE_SIGNING_ENABLED)
+			if s.noSigningMode {
+				mode = 0
+			}
 			res = &smb2.NegotiateResponse{
 				PacketHeader:    hdr,
-				SecurityMode:    smb2.SMB2_NEGOTIATE_SIGNING_ENABLED,
+				SecurityMode:    mode,
 				DialectRevision: s.dialect,
 				MaxTransactSize: 1 << 16,
 				MaxReadSize:     1 << 16,
@@ -116,14 +123,15 @@ func (s *setupServer) serve(c net.Conn) {
 		}
 		out := make([]byte, res.Size())
 		res.Encode(out)
-		if final && s.signFinal {
+		isEcho := p.Command() == smb2.SMB2_ECHO
+		if (final && s.signFinal) || (isEcho && s.signEchoes) {
 			op := smb2.PacketCodec(out)
 			op.SetFlags(op.Flags() | smb2.SMB2_FLAGS_SIGNED)
 			op.SetSignature(make([]byte, 16))
 			h := hmac.New(sha256.New, setupSessionKey)
 			h.Write(out)
 			sig := h.Sum(nil)
-			if s.badSignature {
+			if (s.badSignature && !isEcho) || (s.badEchoSig && isEcho) {
 				sig[0] ^= 1
 			}
 			op.SetSignature(sig)
@@ -152,7 +160,7 @@ func setupDial(t *testing.T, s *setupServer, n Negotiator) (*Session, error) {
 // wrong and signing is not required.
 func TestSessionSetupControl(t *testing.T) {
 	srv := &setupServer{dialect: smb2.SMB210}
-	sess, err := setupDial(t, srv, Negotiator{})
+	sess, err := setupDial(t, srv, Negotiator{AllowUnsigned: true})
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -217,7 +225,7 @@ func TestSessionSetupFinalGuestOrNullRefusedWhenSigningRequired(t *testing.T) {
 // TestSessionSetupFinalGuestOrNullRefusedWhenSigningRequired).
 func TestSessionSetupGuestOnFinalResponseAcceptedWhenSigningNotRequired(t *testing.T) {
 	srv := &setupServer{dialect: smb2.SMB210, finalFlags: smb2.SMB2_SESSION_FLAG_IS_GUEST}
-	sess, err := setupDial(t, srv, Negotiator{})
+	sess, err := setupDial(t, srv, Negotiator{AllowUnsigned: true})
 	if err != nil {
 		t.Fatalf("a guest login was refused: %v", err)
 	}
@@ -236,7 +244,7 @@ func TestSessionSetupEncryptDataWithoutCipherRefused(t *testing.T) {
 			t.Fatalf("panic: %v", r)
 		}
 	}()
-	sess, err := setupDial(t, srv, Negotiator{})
+	sess, err := setupDial(t, srv, Negotiator{AllowUnsigned: true})
 	if err == nil {
 		t.Fatalf("session admitted without a cipher; echo: %v", sess.Echo())
 	}
@@ -251,7 +259,7 @@ func TestTreeConnectEncryptDataWithoutCipherRefused(t *testing.T) {
 		}
 	}()
 	control := &setupServer{dialect: smb2.SMB210}
-	sess, err := setupDial(t, control, Negotiator{})
+	sess, err := setupDial(t, control, Negotiator{AllowUnsigned: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +268,7 @@ func TestTreeConnectEncryptDataWithoutCipherRefused(t *testing.T) {
 	}
 
 	srv := &setupServer{dialect: smb2.SMB210, shareFlags: smb2.SMB2_SHAREFLAG_ENCRYPT_DATA}
-	sess, err = setupDial(t, srv, Negotiator{})
+	sess, err = setupDial(t, srv, Negotiator{AllowUnsigned: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +373,7 @@ func TestSessionSetupSecurityBufferWrapDoesNotPanic(t *testing.T) {
 			t.Fatalf("DialConn panicked in the caller's goroutine: %v", r)
 		}
 	}()
-	if _, err := setupDial(t, srv, Negotiator{}); err == nil {
+	if _, err := setupDial(t, srv, Negotiator{AllowUnsigned: true}); err == nil {
 		t.Fatal("a malformed session setup response was accepted")
 	}
 }

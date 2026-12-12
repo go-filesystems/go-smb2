@@ -20,6 +20,21 @@ encryption capability, no cipher in 3.1.1, guest or anonymous session).
 module path is renamed so that `go install` works for programs that depend on
 it (a `replace` directive would break it).
 
+Security defaults
+-----------------
+
+Message signing is required by default. `Dial` fails when the server does not
+support signing, when the session is guest or anonymous (neither can sign), or
+when a response is unsigned or carries a wrong signature (encrypted messages
+are authenticated by their encryption instead). For SMB 3.1.1 the negotiate
+response must carry the pre-authentication integrity context. To talk to a
+legacy server that cannot sign, set `Negotiator.AllowUnsigned: true`; this is
+INSECURE (an on-path attacker can alter traffic) and exists only as an
+explicit opt-out. `RequireMessageSigning` is implied and may not be combined
+with `AllowUnsigned`. `FSCTL_VALIDATE_NEGOTIATE_INFO` is not implemented yet
+(SMB 3.0/3.0.2 dialect downgrade); prefer 3.1.1 or `RequireEncryption`.
+Set `GO_SMB2_DEBUG=1` to log skipped packets to stderr (no keys are logged).
+
 Installation
 ------------
 

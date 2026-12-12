@@ -136,6 +136,29 @@ func TestTryVerify(t *testing.T) {
 		require.NoError(c.tryVerify(pkt, false))
 	})
 
+	t.Run("guest or null session: refused when signing is required, admitted otherwise", func(t *testing.T) {
+		for _, flag := range []uint16{smb2.SMB2_SESSION_FLAG_IS_GUEST, smb2.SMB2_SESSION_FLAG_IS_NULL} {
+			for _, required := range []bool{true, false} {
+				c := &conn{
+					outstandingRequests: newOutstandingRequests(),
+					requireSigning:      required,
+					dialect:             smb2.SMB302,
+				}
+				s := &session{conn: c, sessionId: sessionID, sessionFlags: flag}
+				c.session.Store(s)
+
+				pkt := makeHdr(0, smb2.SMB2_FLAGS_SERVER_TO_REDIR, sessionID, smb2.SMB2_CREATE)
+				err := c.tryVerify(pkt, false)
+				if required {
+					require.IsType(&InvalidResponseError{}, err)
+					require.ErrorContains(err, "signing required but the session cannot sign")
+				} else {
+					require.NoError(err)
+				}
+			}
+		}
+	})
+
 	t.Run("encrypted message without signature, succeeds", func(t *testing.T) {
 		// pass an invalid session id, and use a connection that requires
 		// signing to make sure we're getting an early return due to encryption

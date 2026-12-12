@@ -18,7 +18,10 @@ import (
 	"os"
 )
 
-var debug = os.Getenv("DEBUG") != ""
+// debug switches on the stderr logger. It used the generic DEBUG variable,
+// which many unrelated programs set; it is now namespaced. The logger only
+// prints skipped-packet and read-loop errors, never keys or payloads.
+var debug = os.Getenv("GO_SMB2_DEBUG") != ""
 
 var zero [16]byte
 

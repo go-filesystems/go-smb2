@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -19,7 +20,18 @@ const AES_AUTH_TAG_LEN = 16
 
 // Negotiator contains options for func (*Dialer) Dial.
 type Negotiator struct {
-	RequireMessageSigning bool // enforce signing?
+	// RequireMessageSigning is kept for compatibility: signing is now required
+	// by default, so setting it changes nothing unless AllowUnsigned is also set
+	// (the two together are refused as contradictory).
+	RequireMessageSigning bool
+	// AllowUnsigned is the INSECURE opt-out of the default, which is to require
+	// message signing (MS-SMB2 3.2.4.1.1) and to verify the signature of every
+	// response (3.2.5.1.3) once the session key exists. With it set, signing is
+	// used only when the server requires it, a guest or anonymous session is
+	// accepted, and an on-path attacker can alter or inject any response the
+	// server did not sign. Samba's own "client signing" default is "default"
+	// (signing when the server demands it); this client is stricter on purpose.
+	AllowUnsigned bool
 	// RequireEncryption makes the session encrypted-only: every request after
 	// session setup is sent in a Transform header (the client encrypts whether
 	// or not the server asks it to, as Windows' RequireEncryption does) and an
@@ -32,10 +44,15 @@ type Negotiator struct {
 	SpecifiedDialect  uint16   // if it's zero, clientDialects is used. (See feature.go for more details)
 }
 
+// signingRequired reports whether this client demands signing of the server.
+func (n *Negotiator) signingRequired() bool {
+	return !n.AllowUnsigned
+}
+
 func (n *Negotiator) makeRequest() (*smb2.NegotiateRequest, error) {
 	req := new(smb2.NegotiateRequest)
 
-	if n.RequireMessageSigning {
+	if n.signingRequired() {
 		req.SecurityMode = smb2.SMB2_NEGOTIATE_SIGNING_REQUIRED
 	} else {
 		req.SecurityMode = smb2.SMB2_NEGOTIATE_SIGNING_ENABLED
@@ -99,6 +116,10 @@ func (n *Negotiator) makeRequest() (*smb2.NegotiateRequest, error) {
 }
 
 func (n *Negotiator) negotiate(ctx context.Context, t transport, a *account) (*conn, error) {
+	if n.AllowUnsigned && n.RequireMessageSigning {
+		return nil, &InternalError{"Negotiator.AllowUnsigned and RequireMessageSigning contradict each other"}
+	}
+
 	conn := &conn{
 		t:                   t,
 		outstandingRequests: newOutstandingRequests(),
@@ -150,7 +171,19 @@ retry:
 		return nil, &InvalidResponseError{"unexpected dialect returned"}
 	}
 
-	conn.requireSigning = n.RequireMessageSigning || r.SecurityMode()&smb2.SMB2_NEGOTIATE_SIGNING_REQUIRED != 0
+	if n.SpecifiedDialect == smb2.UnknownSMB && !slices.Contains(clientDialects, r.DialectRevision()) {
+		return nil, &InvalidResponseError{"the server chose a dialect that was not offered"}
+	}
+
+	conn.requireSigning = n.signingRequired() || r.SecurityMode()&smb2.SMB2_NEGOTIATE_SIGNING_REQUIRED != 0
+
+	// A server that neither enables nor requires signing cannot meet a client
+	// that requires it: refuse instead of falling back to unsigned traffic
+	// (MS-SMB2 3.2.5.2 leaves the security mode unauthenticated before 3.1.1,
+	// so a stripped mode is indistinguishable from a real one).
+	if n.signingRequired() && r.SecurityMode()&(smb2.SMB2_NEGOTIATE_SIGNING_ENABLED|smb2.SMB2_NEGOTIATE_SIGNING_REQUIRED) == 0 {
+		return nil, &InvalidResponseError{"the server does not support message signing (set Negotiator.AllowUnsigned to accept this, insecurely)"}
+	}
 	conn.capabilities = clientCapabilities & r.Capabilities()
 	conn.dialect = r.DialectRevision()
 	conn.maxTransactSize = r.MaxTransactSize()
@@ -242,6 +275,13 @@ retry:
 		} else {
 			list = list[off:]
 		}
+	}
+
+	// SMB 3.1.1 protects the negotiation with the pre-authentication integrity
+	// hash (MS-SMB2 3.2.5.2): a response without that context leaves the key
+	// derivation unbound to the negotiate exchange, so it is refused.
+	if conn.preauthIntegrityHashId != smb2.SHA512 {
+		return nil, &InvalidResponseError{"SMB 3.1.1 negotiate response without pre-authentication integrity"}
 	}
 
 	if n.RequireEncryption && conn.cipherId == 0 {
@@ -1220,8 +1260,13 @@ func (conn *conn) tryVerify(pkt []byte, isEncrypted bool) error {
 		return &InvalidResponseError{"packet for unknown session"}
 	}
 
-	// guest and null sessions can't produce signatures, so they don't need to be verified
+	// guest and null sessions can't produce signatures, so they can't be
+	// verified; they are admitted only when signing is not required
+	// (Negotiator.AllowUnsigned), and refused here regardless otherwise.
 	if s.sessionFlags&(smb2.SMB2_SESSION_FLAG_IS_GUEST|smb2.SMB2_SESSION_FLAG_IS_NULL) != 0 {
+		if conn.requireSigning {
+			return &InvalidResponseError{"signing required but the session cannot sign"}
+		}
 		return nil
 	}
 
