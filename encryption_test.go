@@ -52,6 +52,7 @@ func dialNegotiate(t *testing.T, mk func() *smb2.NegotiateResponse, require bool
 func baseNegotiate(dialect uint16, caps uint32) *smb2.NegotiateResponse {
 	return &smb2.NegotiateResponse{
 		DialectRevision: dialect,
+		SecurityMode:    smb2.SMB2_NEGOTIATE_SIGNING_ENABLED,
 		Capabilities:    caps,
 		MaxTransactSize: 1 << 16,
 		MaxReadSize:     1 << 16,

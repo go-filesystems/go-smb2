@@ -2,6 +2,20 @@
 
 ## Unreleased (planned v0.2.0)
 
+- BREAKING (secure default, audit GS-1): message signing is now REQUIRED
+  unless the caller opts out with `Negotiator.AllowUnsigned` (INSECURE). The
+  client offers SIGNING_REQUIRED, refuses a server whose negotiate response
+  advertises no signing support, refuses guest and anonymous sessions (they
+  cannot sign), and refuses every unsigned or badly signed response
+  (encrypted messages remain exempt, per MS-SMB2 3.2.5.1.3). SMB 3.1.1
+  negotiate responses without the pre-authentication integrity context, and a
+  dialect the client did not offer, are refused. `RequireMessageSigning` is
+  kept but is now implied; combining it with `AllowUnsigned` is an error.
+- The debug logger is enabled by `GO_SMB2_DEBUG` instead of the generic
+  `DEBUG` variable (audit GS-2). It logs skipped packets and read-loop errors
+  only, never keys or payloads.
+- CI: Go 1.27.5 in go.yml, staticcheck pinned through tools/govulncheck.
+
 - Session setup: the final SESSION_SETUP response is now checked like the
   first. A guest or anonymous session is refused when signing is required, the
   final flags may not change whether the session can sign, and the final

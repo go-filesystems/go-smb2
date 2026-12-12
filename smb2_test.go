@@ -32,6 +32,7 @@ type transportConfig struct {
 
 type connConfig struct {
 	RequireMessageSigning bool   `json:"signing"`
+	AllowUnsigned         bool   `json:"allow_unsigned"`
 	ClientGuid            string `json:"guid"`
 	SpecifiedDialect      uint16 `json:"dialect"`
 }
@@ -98,7 +99,8 @@ func connect(f func()) {
 		dialer = &smb2.Dialer{
 			MaxCreditBalance: cfg.MaxCreditBalance,
 			Negotiator: smb2.Negotiator{
-				RequireMessageSigning: cfg.Conn.RequireMessageSigning,
+				RequireMessageSigning: cfg.Conn.RequireMessageSigning && !cfg.Conn.AllowUnsigned,
+				AllowUnsigned:         cfg.Conn.AllowUnsigned,
 				SpecifiedDialect:      cfg.Conn.SpecifiedDialect,
 			},
 			Initiator: &smb2.NTLMInitiator{
