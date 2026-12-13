@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## v0.3.4
+
+- Fix: the TREE_DISCONNECT and LOGOFF that close a failed validation are sent
+  even when the caller's context is already cancelled (bounded by a 5 s grace
+  each).
+- Remove the unused `conn.terminated` flag: one mechanism stops sends on a
+  closed transport (the transport is closed last, in `abort` only; a dead one
+  fails every send through `conn.err`).
+- Tests: the "nothing sent after the close" assertion now counts writes on the
+  client end of the pipe, and a silent server asserts the grace bound.
+
 ## v0.3.3
 
 - Fix: every failed validate negotiate now closes in the order of [MS-SMB2]
