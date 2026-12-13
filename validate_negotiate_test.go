@@ -1,7 +1,9 @@
 package smb2
 
 import (
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/go-filesystems/go-smb2/internal/erref"
 	"github.com/go-filesystems/go-smb2/internal/smb2"
@@ -136,6 +138,61 @@ func TestValidateNegotiateInfoFailureRefused(t *testing.T) {
 			// the same for other signed errors or malformed answers).
 			if sess.Echo() == nil {
 				t.Error("the connection is still usable after a failed validation")
+			}
+		})
+	}
+}
+
+// [MS-SMB2] 3.2.4.23: a failed validation closes the tree (TREE_DISCONNECT),
+// then the session (LOGOFF), then the transport, and nothing is sent once the
+// transport is closed.
+func TestValidateNegotiateInfoFailureClosesInOrder(t *testing.T) {
+	for name, srv := range map[string]*setupServer{
+		"mismatch":     {dialect: smb2.SMB300, vniMismatch: "guid"},
+		"error status": {dialect: smb2.SMB300, vniStatus: uint32(erref.STATUS_INSUFFICIENT_RESOURCES)},
+		"short output": {dialect: smb2.SMB302, vniShort: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sess, err := setupDial(t, srv, Negotiator{AllowUnsigned: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = sess.Mount(`\\host\share`); err == nil {
+				t.Fatal("mount succeeded")
+			}
+			// The server notices the close asynchronously.
+			deadline := time.Now().Add(5 * time.Second)
+			var got []uint16
+			for time.Now().Before(deadline) {
+				got = srv.commands()
+				if len(got) > 0 && got[len(got)-1] == orderClosed {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			// A request sent after the close would show up after orderClosed:
+			// give it a moment, then read the whole log.
+			time.Sleep(100 * time.Millisecond)
+			got = srv.commands()
+			start := -1
+			for i, c := range got {
+				if c == uint16(smb2.SMB2_IOCTL) {
+					start = i
+					break
+				}
+			}
+			if start < 0 {
+				t.Fatalf("no IOCTL in %v", got)
+			}
+			want := []uint16{uint16(smb2.SMB2_IOCTL), uint16(smb2.SMB2_TREE_DISCONNECT), uint16(smb2.SMB2_LOGOFF), orderClosed}
+			if tail := got[start:]; !slices.Equal(tail, want) {
+				t.Errorf("commands from the IOCTL on = %v, want %v (IOCTL, TREE_DISCONNECT, LOGOFF, close)", tail, want)
+			}
+			if sess.Echo() == nil {
+				t.Error("the connection is still usable")
+			}
+			if after := srv.commands(); len(after) != len(got) {
+				t.Errorf("a request was sent after the transport closed: %v", after[len(got):])
 			}
 		})
 	}

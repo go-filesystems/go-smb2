@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## v0.3.3
+
+- Fix: every failed validate negotiate now closes in the order of [MS-SMB2]
+  3.2.4.23: TREE_DISCONNECT, then LOGOFF, then the transport (v0.3.2 closed
+  the transport first and then tried to send the TREE_DISCONNECT on it, and
+  only a mismatch logged the session off). Nothing is sent once the transport
+  is closed.
+
 ## v0.3.2
 
 - Security: a validate negotiate failure of any kind (including other signed

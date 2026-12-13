@@ -241,8 +241,8 @@ func treeConnect(ctx context.Context, s *session, path string, flags uint16, mc 
 	}
 
 	if err := tc.validateNegotiate(ctx); err != nil {
-		// best effort: the tree is useless, but do not leave it connected
-		_ = tc.disconnect(ctx)
+		// A failed validation has already closed tree, session and
+		// transport, in that order ([MS-SMB2] 3.2.4.23): nothing to send here.
 		return nil, err
 	}
 
