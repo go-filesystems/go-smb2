@@ -45,10 +45,10 @@ func wildcardServer(t *testing.T, requests *int) net.Conn {
 	return cc
 }
 
-// The wildcard reply is valid once (after the SMB2.1 retry); repeated, it is a
-// refusal and not an endless retry loop, and the shared Negotiator is left
-// untouched.
-func TestRepeatedWildcardDialectRefused(t *testing.T) {
+// The wildcard reply answers an SMB1 negotiate; to an SMB2 negotiate it is a
+// refusal, with no retry that would let a forged reply pin the offer to 2.1,
+// and the shared Negotiator is left untouched.
+func TestWildcardDialectRefused(t *testing.T) {
 	var requests int
 	d := &Dialer{
 		Negotiator: Negotiator{},
@@ -57,11 +57,11 @@ func TestRepeatedWildcardDialectRefused(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_, err := d.DialConn(ctx, wildcardServer(t, &requests), "h")
-	if !refusedWith(err, "wildcard dialect twice") {
-		t.Fatalf("a repeated 0x02FF reply was not refused as such: %v", err)
+	if !refusedWith(err, "wildcard dialect (0x02FF)") {
+		t.Fatalf("a 0x02FF reply was not refused as such: %v", err)
 	}
-	if requests != 2 {
-		t.Fatalf("want exactly 2 negotiate requests, saw %d", requests)
+	if requests != 1 {
+		t.Fatalf("want exactly 1 negotiate request, saw %d", requests)
 	}
 	if d.Negotiator.SpecifiedDialect != smb2.UnknownSMB {
 		t.Fatalf("the shared Negotiator was modified: SpecifiedDialect=%#x", d.Negotiator.SpecifiedDialect)

@@ -1,6 +1,7 @@
 package smb2
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/go-filesystems/go-smb2/internal/erref"
@@ -126,6 +127,10 @@ func TestValidateNegotiateInfoFailureRefused(t *testing.T) {
 			}
 			if _, err = sess.Mount(`\\host\share`); !refusedWith(err, tt.want) {
 				t.Fatalf("mount error = %v, want %q", err, tt.want)
+			}
+			// [MS-SMB2] 3.2.5.14.12: an unprotected answer ends the connection.
+			if strings.Contains(tt.want, "neither signed") && sess.Echo() == nil {
+				t.Error("the connection is still usable after an unprotected answer")
 			}
 		})
 	}

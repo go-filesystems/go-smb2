@@ -126,7 +126,8 @@ func (tc *treeConn) validateNegotiate(ctx context.Context) error {
 }
 
 // validateFailure turns a failed exchange into the verdict: a signed status
-// saying the IOCTL is not implemented is tolerated, ACCESS_DENIED closes the
+// saying the IOCTL is not implemented is tolerated (an implementation choice,
+// beyond 3.2.5.14.12: a man in the middle cannot forge a signed status), ACCESS_DENIED closes the
 // connection, anything else (transport failure, unsigned answer, other
 // status) is a refusal.
 func (c *conn) validateFailure(err error) error {
@@ -138,6 +139,11 @@ func (c *conn) validateFailure(err error) error {
 	if errors.Is(err, os.ErrPermission) {
 		c.terminate()
 		return &InvalidResponseError{"validate negotiate info refused by the server: access denied"}
+	}
+	// [MS-SMB2] 3.2.5.14.12: an answer that is neither signed nor encrypted
+	// terminates the connection.
+	if errors.Is(err, errUnprotectedValidate) {
+		c.terminate()
 	}
 	return &InvalidResponseError{fmt.Sprintf("validate negotiate info failed: %v", err)}
 }

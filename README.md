@@ -38,8 +38,9 @@ with `AllowUnsigned`. Whenever the client offered 3.x but did not end on 3.1.1
 (3.0, 3.0.2, or a downgrade to 2.x), the first tree connect is followed by a
 signed `FSCTL_VALIDATE_NEGOTIATE_INFO` (dialect downgrade protection, MS-SMB2
 3.2.5.5). A mismatch, STATUS_ACCESS_DENIED, an unsigned answer or any other
-failure makes `Mount` fail; a mismatch or ACCESS_DENIED also closes the
-connection. A signed STATUS_NOT_SUPPORTED (a server without the IOCTL, such as
+failure makes `Mount` fail; a mismatch, ACCESS_DENIED or an unsigned answer
+also closes the connection. A server answering the SMB2 wildcard dialect
+(0x02FF) is refused, so a forged reply cannot force a 2.1-only offer. A signed STATUS_NOT_SUPPORTED (a server without the IOCTL, such as
 any 2.x server) is tolerated. Guest and anonymous sessions have no key and are
 not validated.
 Set `GO_SMB2_DEBUG=1` to log skipped packets to stderr (no keys are logged).

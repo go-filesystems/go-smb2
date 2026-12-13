@@ -120,12 +120,6 @@ func (n *Negotiator) negotiate(ctx context.Context, t transport, a *account) (*c
 		return nil, &InternalError{"Negotiator.AllowUnsigned and RequireMessageSigning contradict each other"}
 	}
 
-	// Work on a copy: the 0x02FF retry below pins the dialect, and the Negotiator
-	// is shared by every Dial on the same Dialer.
-	local := *n
-	n = &local
-	retried := false
-
 	conn := &conn{
 		t:                   t,
 		outstandingRequests: newOutstandingRequests(),
@@ -139,7 +133,6 @@ func (n *Negotiator) negotiate(ctx context.Context, t transport, a *account) (*c
 	go conn.runSender()
 	go conn.runReceiver()
 
-retry:
 	req, err := n.makeRequest()
 	if err != nil {
 		return nil, err
@@ -168,15 +161,11 @@ retry:
 	}
 
 	if r.DialectRevision() == smb2.SMB2 {
-		// The wildcard reply is only valid once; a server answering it again
-		// would loop the client forever.
-		if retried {
-			return nil, &InvalidResponseError{"the server answered the SMB2 wildcard dialect twice"}
-		}
-		retried = true
-		n.SpecifiedDialect = smb2.SMB210
-
-		goto retry
+		// [MS-SMB2] 3.3.5.4: the wildcard reply answers an SMB1 negotiate. This
+		// client only sends SMB2 NEGOTIATE, so it comes from nobody legitimate,
+		// and honouring it would let a man in the middle force a 2.1 offer, which
+		// no longer lists 3.x and so escapes validate negotiate.
+		return nil, &InvalidResponseError{"the server answered the SMB2 wildcard dialect (0x02FF) to an SMB2 negotiate"}
 	}
 
 	if n.SpecifiedDialect != smb2.UnknownSMB && n.SpecifiedDialect != r.DialectRevision() {
