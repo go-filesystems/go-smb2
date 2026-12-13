@@ -118,6 +118,7 @@ func TestValidateNegotiateInfoFailureRefused(t *testing.T) {
 		"unsigned 2.x":    {&setupServer{dialect: smb2.SMB210, vniUnsigned: true}, "neither signed nor encrypted"},
 		"access denied":   {&setupServer{dialect: smb2.SMB300, vniStatus: uint32(erref.STATUS_ACCESS_DENIED)}, "access denied"},
 		"broken ioctl":    {&setupServer{dialect: smb2.SMB300, vniBroken: true}, "broken validate negotiate info response format"},
+		"bad signature":   {&setupServer{dialect: smb2.SMB300, vniBadSig: true}, "signature verification"},
 		"short output":    {&setupServer{dialect: smb2.SMB302, vniShort: true}, "broken validate negotiate info output format"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -129,8 +130,8 @@ func TestValidateNegotiateInfoFailureRefused(t *testing.T) {
 				t.Fatalf("mount error = %v, want %q", err, tt.want)
 			}
 			// [MS-SMB2] 3.2.5.14.12: an unprotected answer ends the connection.
-			if strings.Contains(tt.want, "neither signed") && sess.Echo() == nil {
-				t.Error("the connection is still usable after an unprotected answer")
+			if (strings.Contains(tt.want, "neither signed") || strings.Contains(tt.want, "signature")) && sess.Echo() == nil {
+				t.Error("the connection is still usable after an unprotected or forged answer")
 			}
 		})
 	}

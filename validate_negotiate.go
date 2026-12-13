@@ -52,11 +52,10 @@ func needsValidateNegotiate(dialect uint16, offered []uint16) bool {
 }
 
 // terminate closes the transport: the connection can no longer be trusted.
+// It does not signal rdone, the logoff path: that one ends the receiver
+// without an error and would settle every request still in flight with a nil
+// response. A transport close ends the receiver with a read error instead.
 func (conn *conn) terminate() {
-	select {
-	case conn.rdone <- struct{}{}:
-	default:
-	}
 	conn.t.Close()
 }
 
@@ -141,8 +140,10 @@ func (c *conn) validateFailure(err error) error {
 		return &InvalidResponseError{"validate negotiate info refused by the server: access denied"}
 	}
 	// [MS-SMB2] 3.2.5.14.12: an answer that is neither signed nor encrypted
-	// terminates the connection.
-	if errors.Is(err, errUnprotectedValidate) {
+	// terminates the connection; so does one whose signature does not verify
+	// or that is otherwise invalid (an InvalidResponseError).
+	var invalid *InvalidResponseError
+	if errors.As(err, &invalid) {
 		c.terminate()
 	}
 	return &InvalidResponseError{fmt.Sprintf("validate negotiate info failed: %v", err)}

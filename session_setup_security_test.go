@@ -56,6 +56,7 @@ type setupServer struct {
 	vniBroken   bool   // answer it with an OutputCount past the end of the message
 	vniUnsigned bool   // leave the answer unsigned
 	vniDrop     bool   // close the connection instead of answering
+	vniBadSig   bool   // sign the answer with a wrong signature
 	vniStatus   uint32 // answer it with this error status instead (signed unless vniUnsigned)
 	ioctls      atomic.Int32
 	// unsignedIoctls counts the IOCTL requests that arrived without the SIGNED flag.
@@ -244,7 +245,11 @@ func (s *setupServer) serve(c net.Conn) {
 			op.SetSignature(make([]byte, 16))
 			h := s.ioctlMAC()
 			h.Write(out)
-			op.SetSignature(h.Sum(nil))
+			sig := h.Sum(nil)
+			if s.vniBadSig {
+				sig[0] ^= 1
+			}
+			op.SetSignature(sig)
 		}
 		if _, err := t.Write(out); err != nil {
 			return

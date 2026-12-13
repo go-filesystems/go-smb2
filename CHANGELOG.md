@@ -4,7 +4,7 @@
 
 - Security: a signed `FSCTL_VALIDATE_NEGOTIATE_INFO` is sent after the first
   tree connect whenever 3.x was offered and 3.1.1 was not negotiated (3.0,
-  3.0.2, or a downgrade to 2.x). An unsigned answer, a mismatch or
+  3.0.2, or a downgrade to 2.x). An unsigned or forged answer, a mismatch or
   ACCESS_DENIED refuses the mount and closes the connection; a
   signed STATUS_NOT_SUPPORTED, INVALID_DEVICE_REQUEST or FILE_CLOSED is
   tolerated. Guest and anonymous sessions are not validated.
