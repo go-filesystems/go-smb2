@@ -1,7 +1,6 @@
 package smb2
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/go-filesystems/go-smb2/internal/erref"
@@ -103,6 +102,10 @@ func TestValidateNegotiateInfoMismatchRefused(t *testing.T) {
 			if sess.Echo() == nil {
 				t.Errorf("the connection is still usable after a mismatch")
 			}
+			// [MS-SMB2] 3.2.5.14.12 + 3.2.4.23: the session is closed too.
+			if n := srv.logoffs.Load(); n != 1 {
+				t.Errorf("%d LOGOFF requests after a mismatch, want 1", n)
+			}
 		})
 	}
 }
@@ -129,9 +132,10 @@ func TestValidateNegotiateInfoFailureRefused(t *testing.T) {
 			if _, err = sess.Mount(`\\host\share`); !refusedWith(err, tt.want) {
 				t.Fatalf("mount error = %v, want %q", err, tt.want)
 			}
-			// [MS-SMB2] 3.2.5.14.12: an unprotected answer ends the connection.
-			if (strings.Contains(tt.want, "neither signed") || strings.Contains(tt.want, "signature")) && sess.Echo() == nil {
-				t.Error("the connection is still usable after an unprotected or forged answer")
+			// Every failed validation ends the connection (3.2.5.14.12 and
+			// the same for other signed errors or malformed answers).
+			if sess.Echo() == nil {
+				t.Error("the connection is still usable after a failed validation")
 			}
 		})
 	}
@@ -181,10 +185,10 @@ func TestValidateNegotiateInfoAccessDeniedClosesConnection(t *testing.T) {
 	}
 }
 
-// A server that does not implement the IOCTL says so in a signed answer.
+// A 2.x server cannot implement the IOCTL and says so in a signed answer.
 func TestValidateNegotiateInfoUnsupportedTolerated(t *testing.T) {
 	for _, status := range []erref.NtStatus{erref.STATUS_NOT_SUPPORTED, erref.STATUS_INVALID_DEVICE_REQUEST, erref.STATUS_FILE_CLOSED} {
-		srv := &setupServer{dialect: smb2.SMB300, vniStatus: uint32(status)}
+		srv := &setupServer{dialect: smb2.SMB210, vniStatus: uint32(status)}
 		sess, err := setupDial(t, srv, Negotiator{AllowUnsigned: true})
 		if err != nil {
 			t.Fatal(err)
@@ -196,6 +200,83 @@ func TestValidateNegotiateInfoUnsupportedTolerated(t *testing.T) {
 		}
 		if n := srv.ioctls.Load(); n != 1 {
 			t.Errorf("%v: %d requests, want 1", status, n)
+		}
+	}
+}
+
+// A 3.x server must implement the IOCTL (3.3.5.15.12): a signed "not
+// supported" from a 3.0 or 3.0.2 dialect is a downgrade and is refused.
+func TestValidateNegotiateInfoUnsupportedRefusedOn3x(t *testing.T) {
+	for _, d := range []uint16{smb2.SMB300, smb2.SMB302} {
+		for _, status := range []erref.NtStatus{erref.STATUS_NOT_SUPPORTED, erref.STATUS_INVALID_DEVICE_REQUEST, erref.STATUS_FILE_CLOSED} {
+			srv := &setupServer{dialect: d, vniStatus: uint32(status)}
+			sess, err := setupDial(t, srv, Negotiator{AllowUnsigned: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = sess.Mount(`\\host\share`); !refusedWith(err, "validate negotiate info failed") {
+				t.Fatalf("%#x %v: mount error = %v, want a refusal", d, status, err)
+			}
+			if sess.Echo() == nil {
+				t.Errorf("%#x %v: the connection is still usable", d, status)
+			}
+		}
+	}
+}
+
+// SkipSecureNegotiate is the spec's RequireSecureNegotiate = FALSE opt-out.
+func TestValidateNegotiateInfoSkipSecureNegotiate(t *testing.T) {
+	srv := &setupServer{dialect: smb2.SMB300, vniMismatch: "guid"}
+	sess, err := setupDial(t, srv, Negotiator{AllowUnsigned: true, SkipSecureNegotiate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = sess.Mount(`\\host\share`); err != nil {
+		t.Fatalf("mount: %v", err)
+	}
+	if n := srv.ioctls.Load(); n != 0 {
+		t.Errorf("%d validate requests, want 0", n)
+	}
+}
+
+// With signing required (the default, no AllowUnsigned) on 3.x.
+func TestValidateNegotiateInfoSigningRequired(t *testing.T) {
+	for _, d := range []uint16{smb2.SMB300, smb2.SMB302} {
+		base := func() *setupServer {
+			return &setupServer{dialect: d, signFinal: true, signEchoes: true}
+		}
+		srv := base()
+		sess, err := setupDial(t, srv, Negotiator{})
+		if err != nil {
+			t.Fatalf("%#x: dial: %v", d, err)
+		}
+		if _, err = sess.Mount(`\\host\share`); err != nil {
+			t.Fatalf("%#x: mount: %v", d, err)
+		}
+		if n := srv.ioctls.Load(); n != 1 {
+			t.Errorf("%#x: %d validate requests, want 1", d, n)
+		}
+
+		for name, tt := range map[string]struct {
+			mod  func(*setupServer)
+			want string
+		}{
+			"mismatch": {func(s *setupServer) { s.vniMismatch = "caps" }, "validate negotiate info mismatch"},
+			"unsigned": {func(s *setupServer) { s.vniUnsigned = true }, "signature verification"}, // required signing refuses it first
+			"badsig":   {func(s *setupServer) { s.vniBadSig = true }, "signature verification"},
+		} {
+			srv := base()
+			tt.mod(srv)
+			sess, err := setupDial(t, srv, Negotiator{})
+			if err != nil {
+				t.Fatalf("%#x %s: dial: %v", d, name, err)
+			}
+			if _, err = sess.Mount(`\\host\share`); !refusedWith(err, tt.want) {
+				t.Errorf("%#x %s: mount error = %v, want %q", d, name, err, tt.want)
+			}
+			if sess.Echo() == nil {
+				t.Errorf("%#x %s: the connection is still usable", d, name)
+			}
 		}
 	}
 }

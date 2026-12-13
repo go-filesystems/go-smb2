@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/go-filesystems/go-smb2/internal/erref"
 	"github.com/go-filesystems/go-smb2/internal/smb2"
@@ -21,6 +22,7 @@ type negotiatedInfo struct {
 	serverCaps uint32
 	serverGuid [16]byte
 	serverMode uint16
+	skip       bool // Negotiator.SkipSecureNegotiate
 }
 
 var errUnprotectedValidate = &InvalidResponseError{"validate negotiate info response is neither signed nor encrypted"}
@@ -64,15 +66,16 @@ func (conn *conn) terminate() {
 // unsigned NEGOTIATE response claimed. It runs once per connection. A
 // mismatch or STATUS_ACCESS_DENIED closes the connection, as the spec asks.
 // A signed STATUS_NOT_SUPPORTED, STATUS_INVALID_DEVICE_REQUEST or
-// STATUS_FILE_CLOSED is a server that does not implement the IOCTL (every 2.x
-// server): it is tolerated, since a man in the middle cannot forge a signed
-// status. A reply that is neither signed nor encrypted is refused. Sessions
+// STATUS_FILE_CLOSED on a 2.x connection is tolerated (see validateFailure);
+// on 3.0 and 3.0.2 it is refused. Every other failure closes the connection,
+// and a mismatch also closes the session. A reply that is neither signed nor
+// encrypted is refused. Negotiator.SkipSecureNegotiate disables it all. Sessions
 // that cannot sign (guest, null) are skipped: there is no key to
 // authenticate the answer with, and they are only admitted with
 // Negotiator.AllowUnsigned.
 func (tc *treeConn) validateNegotiate(ctx context.Context) error {
 	c := tc.session.conn
-	if !needsValidateNegotiate(c.dialect, c.negotiated.dialects) || c.validated.Load() {
+	if c.negotiated.skip || !needsValidateNegotiate(c.dialect, c.negotiated.dialects) || c.validated.Load() {
 		return nil
 	}
 	if tc.session.sessionFlags&(smb2.SMB2_SESSION_FLAG_IS_GUEST|smb2.SMB2_SESSION_FLAG_IS_NULL) != 0 {
@@ -107,16 +110,18 @@ func (tc *treeConn) validateNegotiate(ctx context.Context) error {
 
 	r := smb2.IoctlResponseDecoder(res)
 	if r.IsInvalid() {
+		c.terminate()
 		return &InvalidResponseError{"broken validate negotiate info response format"}
 	}
 
 	out := smb2.ValidateNegotiateInfoResponseDecoder(r.Output())
 	if out.IsInvalid() {
+		c.terminate()
 		return &InvalidResponseError{"broken validate negotiate info output format"}
 	}
 
 	if !info.matches(c.dialect, out) {
-		c.terminate()
+		tc.session.closeAndTerminate(ctx)
 		return &InvalidResponseError{"validate negotiate info mismatch: the negotiate exchange was tampered with"}
 	}
 
@@ -124,27 +129,43 @@ func (tc *treeConn) validateNegotiate(ctx context.Context) error {
 	return nil
 }
 
-// validateFailure turns a failed exchange into the verdict: a signed status
-// saying the IOCTL is not implemented is tolerated (an implementation choice,
-// beyond 3.2.5.14.12: a man in the middle cannot forge a signed status), ACCESS_DENIED closes the
-// connection, anything else (transport failure, unsigned answer, other
-// status) is a refusal.
+// logoffGrace bounds the LOGOFF sent when a mismatch closes the session.
+const logoffGrace = 5 * time.Second
+
+// closeAndTerminate closes the session as [MS-SMB2] 3.2.4.23 asks (a LOGOFF,
+// best effort: the connection is already untrusted, so its answer is not
+// waited for beyond logoffGrace and its failure changes nothing), then closes
+// the transport. This library holds one session per connection, so this is
+// "all the sessions in Connection.SessionTable" of 3.2.5.14.12.
+func (s *session) closeAndTerminate(ctx context.Context) {
+	lctx, cancel := context.WithTimeout(ctx, logoffGrace)
+	defer cancel()
+	req := new(smb2.LogoffRequest)
+	req.CreditCharge = 1
+	_, _ = s.sendRecv(lctx, smb2.SMB2_LOGOFF, req)
+	s.conn.terminate()
+}
+
+// validateFailure turns a failed exchange into the verdict. Every failure
+// closes the connection ([MS-SMB2] 3.2.5.14.12 for an unsigned answer and for
+// ACCESS_DENIED; our choice for the rest, since the exchange that was meant to
+// authenticate the negotiation did not complete) with one exception: a
+// signed STATUS_NOT_SUPPORTED, STATUS_INVALID_DEVICE_REQUEST or
+// STATUS_FILE_CLOSED on a 2.x connection. A 2.x server cannot implement the
+// IOCTL ([MS-SMB2] 3.3.5.15.12 "applies only to servers that implement the
+// SMB 3.x dialect family"), and a man in the middle cannot forge a signed
+// status. On 3.0 and 3.0.2 the server that negotiated that dialect is a 3.x
+// server, which that section obliges to answer (or to terminate the
+// transport), so the same status is non-conformant and is refused.
 func (c *conn) validateFailure(err error) error {
 	var re *ResponseError
-	if errors.As(err, &re) && isUnimplementedStatus(erref.NtStatus(re.Code)) {
+	if errors.As(err, &re) && isUnimplementedStatus(erref.NtStatus(re.Code)) && c.dialect < smb2.SMB300 {
 		c.validated.Store(true)
 		return nil
 	}
+	c.terminate()
 	if errors.Is(err, os.ErrPermission) {
-		c.terminate()
 		return &InvalidResponseError{"validate negotiate info refused by the server: access denied"}
-	}
-	// [MS-SMB2] 3.2.5.14.12: an answer that is neither signed nor encrypted
-	// terminates the connection; so does one whose signature does not verify
-	// or that is otherwise invalid (an InvalidResponseError).
-	var invalid *InvalidResponseError
-	if errors.As(err, &invalid) {
-		c.terminate()
 	}
 	return &InvalidResponseError{fmt.Sprintf("validate negotiate info failed: %v", err)}
 }

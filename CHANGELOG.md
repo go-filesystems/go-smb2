@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## v0.3.2
+
+- Security: a validate negotiate failure of any kind (including other signed
+  error statuses such as INSUFFICIENT_RESOURCES, and malformed answers) now
+  terminates the connection; a mismatch also logs the session off, as
+  [MS-SMB2] 3.2.5.14.12 and 3.2.4.23 require.
+- Security: a signed NOT_SUPPORTED, INVALID_DEVICE_REQUEST or FILE_CLOSED is
+  tolerated only below dialect 3.0; a 3.0/3.0.2 server must implement the IOCTL
+  (3.3.5.15.12), so the answer is a downgrade and is refused.
+- Add `Negotiator.SkipSecureNegotiate` (RequireSecureNegotiate = FALSE,
+  INSECURE) for legacy servers answering with unsigned errors.
+- Tests: default signing-required paths on 3.0 and 3.0.2; committed fuzz
+  corpus for `FuzzValidateDecrypted`.
+
 - Security: a signed `FSCTL_VALIDATE_NEGOTIATE_INFO` is sent after the first
   tree connect whenever 3.x was offered and 3.1.1 was not negotiated (3.0,
   3.0.2, or a downgrade to 2.x). An unsigned or forged answer, a mismatch or
