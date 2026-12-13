@@ -58,6 +58,7 @@ func needsValidateNegotiate(dialect uint16, offered []uint16) bool {
 // without an error and would settle every request still in flight with a nil
 // response. A transport close ends the receiver with a read error instead.
 func (conn *conn) terminate() {
+	conn.terminated.Store(true)
 	conn.t.Close()
 }
 
@@ -105,23 +106,23 @@ func (tc *treeConn) validateNegotiate(ctx context.Context) error {
 
 	res, err := tc.sendRecv(ctx, smb2.SMB2_IOCTL, req)
 	if err != nil {
-		return c.validateFailure(err)
+		return tc.validateFailure(ctx, err)
 	}
 
 	r := smb2.IoctlResponseDecoder(res)
 	if r.IsInvalid() {
-		c.terminate()
+		tc.abort(ctx)
 		return &InvalidResponseError{"broken validate negotiate info response format"}
 	}
 
 	out := smb2.ValidateNegotiateInfoResponseDecoder(r.Output())
 	if out.IsInvalid() {
-		c.terminate()
+		tc.abort(ctx)
 		return &InvalidResponseError{"broken validate negotiate info output format"}
 	}
 
 	if !info.matches(c.dialect, out) {
-		tc.session.closeAndTerminate(ctx)
+		tc.abort(ctx)
 		return &InvalidResponseError{"validate negotiate info mismatch: the negotiate exchange was tampered with"}
 	}
 
@@ -132,18 +133,27 @@ func (tc *treeConn) validateNegotiate(ctx context.Context) error {
 // logoffGrace bounds the LOGOFF sent when a mismatch closes the session.
 const logoffGrace = 5 * time.Second
 
-// closeAndTerminate closes the session as [MS-SMB2] 3.2.4.23 asks (a LOGOFF,
-// best effort: the connection is already untrusted, so its answer is not
-// waited for beyond logoffGrace and its failure changes nothing), then closes
-// the transport. This library holds one session per connection, so this is
-// "all the sessions in Connection.SessionTable" of 3.2.5.14.12.
-func (s *session) closeAndTerminate(ctx context.Context) {
-	lctx, cancel := context.WithTimeout(ctx, logoffGrace)
-	defer cancel()
-	req := new(smb2.LogoffRequest)
-	req.CreditCharge = 1
-	_, _ = s.sendRecv(lctx, smb2.SMB2_LOGOFF, req)
-	s.conn.terminate()
+// abort closes tree, session and transport in the order [MS-SMB2] 3.2.4.23
+// gives: a TREE_DISCONNECT, then a LOGOFF (each best effort: the connection is
+// already untrusted, so an answer is not waited for beyond logoffGrace and a
+// failure changes nothing), then the transport. This library holds one session
+// per connection, so this is "all the sessions in Connection.SessionTable" of
+// 3.2.5.14.12. Nothing is sent once the transport was terminated.
+func (tc *treeConn) abort(ctx context.Context) {
+	c := tc.session.conn
+	if !c.terminated.Load() {
+		dctx, cancel := context.WithTimeout(ctx, logoffGrace)
+		_ = tc.disconnect(dctx)
+		cancel()
+	}
+	if !c.terminated.Load() {
+		lctx, cancel := context.WithTimeout(ctx, logoffGrace)
+		req := new(smb2.LogoffRequest)
+		req.CreditCharge = 1
+		_, _ = tc.session.sendRecv(lctx, smb2.SMB2_LOGOFF, req)
+		cancel()
+	}
+	c.terminate()
 }
 
 // validateFailure turns a failed exchange into the verdict. Every failure
@@ -157,13 +167,14 @@ func (s *session) closeAndTerminate(ctx context.Context) {
 // status. On 3.0 and 3.0.2 the server that negotiated that dialect is a 3.x
 // server, which that section obliges to answer (or to terminate the
 // transport), so the same status is non-conformant and is refused.
-func (c *conn) validateFailure(err error) error {
+func (tc *treeConn) validateFailure(ctx context.Context, err error) error {
+	c := tc.session.conn
 	var re *ResponseError
 	if errors.As(err, &re) && isUnimplementedStatus(erref.NtStatus(re.Code)) && c.dialect < smb2.SMB300 {
 		c.validated.Store(true)
 		return nil
 	}
-	c.terminate()
+	tc.abort(ctx)
 	if errors.Is(err, os.ErrPermission) {
 		return &InvalidResponseError{"validate negotiate info refused by the server: access denied"}
 	}

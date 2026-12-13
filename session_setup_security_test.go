@@ -12,6 +12,7 @@ import (
 	"encoding/binary"
 	"hash"
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -63,6 +64,26 @@ type setupServer struct {
 	// unsignedIoctls counts the IOCTL requests that arrived without the SIGNED flag.
 	unsignedIoctls atomic.Int32
 	disconnects    atomic.Int32
+
+	// order is every command received, in arrival order, with orderClosed
+	// appended when the server sees the transport close.
+	orderMu sync.Mutex
+	order   []uint16
+}
+
+// orderClosed marks the transport close in setupServer.order.
+const orderClosed = 0xffff
+
+func (s *setupServer) record(c uint16) {
+	s.orderMu.Lock()
+	defer s.orderMu.Unlock()
+	s.order = append(s.order, c)
+}
+
+func (s *setupServer) commands() []uint16 {
+	s.orderMu.Lock()
+	defer s.orderMu.Unlock()
+	return append([]uint16(nil), s.order...)
 }
 
 // ioctlMAC is the signature the client verifies on an IOCTL answer: HMAC-SHA256
@@ -121,13 +142,16 @@ func (s *setupServer) serve(c net.Conn) {
 	for {
 		n, err := t.ReadSize()
 		if err != nil {
+			s.record(orderClosed)
 			return
 		}
 		req := make([]byte, n)
 		if _, err := t.Read(req); err != nil {
+			s.record(orderClosed)
 			return
 		}
 		p := smb2.PacketCodec(req)
+		s.record(uint16(p.Command()))
 		hdr := smb2.PacketHeader{
 			Flags:                 smb2.SMB2_FLAGS_SERVER_TO_REDIR,
 			MessageId:             p.MessageId(),

@@ -416,6 +416,9 @@ type conn struct {
 	// negotiated keeps what FSCTL_VALIDATE_NEGOTIATE_INFO must repeat.
 	negotiated negotiatedInfo
 	validated  atomic.Bool
+	// terminated is set once the transport was closed by terminate: nothing
+	// may be sent after that.
+	terminated atomic.Bool
 
 	// maxFrame bounds the length a transport frame may claim before its buffer
 	// is allocated; zero means minFrameLimit (until negotiation sets it).
