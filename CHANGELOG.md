@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Tests: committed fuzz corpus for every remaining fuzz target (msrpc, ntlm,
+  spnego, srvsvc), and bomb tests asserting a refusal, with bounded allocation,
+  for oversized lengths and offsets in the NTLM challenge, NTLM attribute
+  list, SPNEGO DER and RPC response fragment decoders.
+
 ## v0.3.4
 
 - Fix: the TREE_DISCONNECT and LOGOFF that close a failed validation are sent
