@@ -59,6 +59,7 @@ type setupServer struct {
 	vniBadSig   bool   // sign the answer with a wrong signature
 	vniStatus   uint32 // answer it with this error status instead (signed unless vniUnsigned)
 	ioctls      atomic.Int32
+	logoffs     atomic.Int32
 	// unsignedIoctls counts the IOCTL requests that arrived without the SIGNED flag.
 	unsignedIoctls atomic.Int32
 	disconnects    atomic.Int32
@@ -211,6 +212,10 @@ func (s *setupServer) serve(c net.Conn) {
 			default:
 				res = &smb2.IoctlResponse{PacketHeader: hdr, CtlCode: smb2.FSCTL_VALIDATE_NEGOTIATE_INFO, FileId: fd, Flags: 1, Input: emptyEncoder{}, Output: s.vniOutput()}
 			}
+		case smb2.SMB2_LOGOFF:
+			s.logoffs.Add(1)
+			hdr.SessionId = 0x1234
+			res = &smb2.LogoffResponse{PacketHeader: hdr}
 		case smb2.SMB2_ECHO:
 			s.echoes.Add(1)
 			if p.Flags()&smb2.SMB2_FLAGS_SIGNED == 0 {
@@ -227,11 +232,12 @@ func (s *setupServer) serve(c net.Conn) {
 			binary.LittleEndian.PutUint32(out[64+36:], 0xffff) // OutputCount beyond the message
 		}
 		isEcho := p.Command() == smb2.SMB2_ECHO
-		if (final && s.signFinal) || (isEcho && s.signEchoes) {
+		isTree := p.Command() == smb2.SMB2_TREE_CONNECT || p.Command() == smb2.SMB2_TREE_DISCONNECT
+		if (final && s.signFinal) || (isEcho && s.signEchoes) || (isTree && s.signFinal && s.signEchoes) {
 			op := smb2.PacketCodec(out)
 			op.SetFlags(op.Flags() | smb2.SMB2_FLAGS_SIGNED)
 			op.SetSignature(make([]byte, 16))
-			h := hmac.New(sha256.New, setupSessionKey)
+			h := s.ioctlMAC()
 			h.Write(out)
 			sig := h.Sum(nil)
 			if (s.badSignature && !isEcho) || (s.badEchoSig && isEcho) {
@@ -239,7 +245,7 @@ func (s *setupServer) serve(c net.Conn) {
 			}
 			op.SetSignature(sig)
 		}
-		if p.Command() == smb2.SMB2_IOCTL && !s.vniUnsigned {
+		if (p.Command() == smb2.SMB2_IOCTL || p.Command() == smb2.SMB2_LOGOFF) && !s.vniUnsigned {
 			op := smb2.PacketCodec(out)
 			op.SetFlags(op.Flags() | smb2.SMB2_FLAGS_SIGNED)
 			op.SetSignature(make([]byte, 16))

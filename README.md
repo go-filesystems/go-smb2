@@ -37,12 +37,17 @@ explicit opt-out. `RequireMessageSigning` is implied and may not be combined
 with `AllowUnsigned`. Whenever the client offered 3.x but did not end on 3.1.1
 (3.0, 3.0.2, or a downgrade to 2.x), the first tree connect is followed by a
 signed `FSCTL_VALIDATE_NEGOTIATE_INFO` (dialect downgrade protection, MS-SMB2
-3.2.5.5). A mismatch, STATUS_ACCESS_DENIED, an unsigned answer or any other
-failure makes `Mount` fail; a mismatch, ACCESS_DENIED or an unsigned answer
-also closes the connection. A server answering the SMB2 wildcard dialect
-(0x02FF) is refused, so a forged reply cannot force a 2.1-only offer. A signed STATUS_NOT_SUPPORTED (a server without the IOCTL, such as
-any 2.x server) is tolerated. Guest and anonymous sessions have no key and are
-not validated.
+3.2.5.5). Any failure (a mismatch, STATUS_ACCESS_DENIED, an unsigned or
+forged answer, another error status, a malformed answer) makes `Mount` fail and
+terminates the connection (3.2.5.14.12); a mismatch also logs the session off
+(3.2.4.23). A server answering the SMB2 wildcard dialect (0x02FF) is refused,
+so a forged reply cannot force a 2.1-only offer. A signed STATUS_NOT_SUPPORTED,
+INVALID_DEVICE_REQUEST or FILE_CLOSED is tolerated only when the negotiated
+dialect is below 3.0 (a 2.x server cannot implement the IOCTL); from a 3.0 or
+3.0.2 server it is a downgrade and is refused (3.3.5.15.12). A legacy 2.x server
+that answers with an unsigned error needs the spec's own opt-out,
+`Negotiator.SkipSecureNegotiate` (RequireSecureNegotiate = FALSE, INSECURE).
+Guest and anonymous sessions have no key and are not validated.
 Set `GO_SMB2_DEBUG=1` to log skipped packets to stderr (no keys are logged).
 
 Installation
