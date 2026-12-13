@@ -16,6 +16,8 @@
 - Tests: default signing-required paths on 3.0 and 3.0.2; committed fuzz
   corpus for `FuzzValidateDecrypted`.
 
+## v0.3.1
+
 - Security: a signed `FSCTL_VALIDATE_NEGOTIATE_INFO` is sent after the first
   tree connect whenever 3.x was offered and 3.1.1 was not negotiated (3.0,
   3.0.2, or a downgrade to 2.x). An unsigned or forged answer, a mismatch or

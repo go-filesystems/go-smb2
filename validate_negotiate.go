@@ -151,9 +151,9 @@ func (s *session) closeAndTerminate(ctx context.Context) {
 // ACCESS_DENIED; our choice for the rest, since the exchange that was meant to
 // authenticate the negotiation did not complete) with one exception: a
 // signed STATUS_NOT_SUPPORTED, STATUS_INVALID_DEVICE_REQUEST or
-// STATUS_FILE_CLOSED on a 2.x connection. A 2.x server cannot implement the
-// IOCTL ([MS-SMB2] 3.3.5.15.12 "applies only to servers that implement the
-// SMB 3.x dialect family"), and a man in the middle cannot forge a signed
+// STATUS_FILE_CLOSED on a 2.x connection. The server-side handling
+// ([MS-SMB2] 3.3.5.15.12) "applies only to servers that implement the
+// SMB 3.x dialect family", so a 2.x server need not implement the IOCTL, and a man in the middle cannot forge a signed
 // status. On 3.0 and 3.0.2 the server that negotiated that dialect is a 3.x
 // server, which that section obliges to answer (or to terminate the
 // transport), so the same status is non-conformant and is refused.
