@@ -3,6 +3,7 @@ package smb2
 import (
 	"context"
 
+	"github.com/go-filesystems/go-smb2/internal/erref"
 	"github.com/go-filesystems/go-smb2/internal/smb2"
 )
 
@@ -19,21 +20,60 @@ type negotiatedInfo struct {
 	serverMode uint16
 }
 
-// needsValidateNegotiate reports whether the dialect leaves the NEGOTIATE
-// exchange unauthenticated: 3.1.1 covers it with the pre-authentication
-// integrity hash, 2.x has no such IOCTL.
-func needsValidateNegotiate(dialect uint16) bool {
-	return dialect == smb2.SMB300 || dialect == smb2.SMB302
+var errUnprotectedValidate = &InvalidResponseError{"validate negotiate info response is neither signed nor encrypted"}
+
+// isValidateNegotiate reports whether req is the FSCTL_VALIDATE_NEGOTIATE_INFO
+// request.
+func isValidateNegotiate(req smb2.Packet) bool {
+	r, ok := req.(*smb2.IoctlRequest)
+	return ok && r.CtlCode == smb2.FSCTL_VALIDATE_NEGOTIATE_INFO
+}
+
+// needsValidateNegotiate reports whether the NEGOTIATE exchange was left
+// unauthenticated: 3.1.1 covers it with the pre-authentication integrity
+// hash, but a connection that settled below 3.1.1 after the client offered
+// 3.x may be a downgrade forced by a man in the middle ([MS-SMB2] 3.2.5.5
+// asks for validation whenever the dialect is 3.0 or 3.0.2, and the answer
+// to a downgrade to 2.x is what exposes it). A client that offered only 2.x
+// has nothing to validate.
+func needsValidateNegotiate(dialect uint16, offered []uint16) bool {
+	if dialect == smb2.SMB311 {
+		return false
+	}
+	for _, d := range offered {
+		if d >= smb2.SMB300 {
+			return true
+		}
+	}
+	return false
+}
+
+// terminate closes the transport: the connection can no longer be trusted.
+func (conn *conn) terminate() {
+	select {
+	case conn.rdone <- struct{}{}:
+	default:
+	}
+	conn.t.Close()
 }
 
 // validateNegotiate sends FSCTL_VALIDATE_NEGOTIATE_INFO on a freshly connected
 // tree ([MS-SMB2] 3.2.5.5) and compares the signed answer with what the
 // unsigned NEGOTIATE response claimed. It runs once per connection. A
-// mismatch, or any failure, is a refusal: a server that cannot answer it is
-// indistinguishable from a man in the middle that stripped the answer.
+// mismatch or STATUS_ACCESS_DENIED closes the connection, as the spec asks.
+// A signed STATUS_NOT_SUPPORTED, STATUS_INVALID_DEVICE_REQUEST or
+// STATUS_FILE_CLOSED is a server that does not implement the IOCTL (every 2.x
+// server): it is tolerated, since a man in the middle cannot forge a signed
+// status. A reply that is neither signed nor encrypted is refused. Sessions
+// that cannot sign (guest, null) are skipped: there is no key to
+// authenticate the answer with, and they are only admitted with
+// Negotiator.AllowUnsigned.
 func (tc *treeConn) validateNegotiate(ctx context.Context) error {
 	c := tc.session.conn
-	if !needsValidateNegotiate(c.dialect) || c.validated.Load() {
+	if !needsValidateNegotiate(c.dialect, c.negotiated.dialects) || c.validated.Load() {
+		return nil
+	}
+	if tc.session.sessionFlags&(smb2.SMB2_SESSION_FLAG_IS_GUEST|smb2.SMB2_SESSION_FLAG_IS_NULL) != 0 {
 		return nil
 	}
 
@@ -58,7 +98,25 @@ func (tc *treeConn) validateNegotiate(ctx context.Context) error {
 	}
 	req.CreditCharge = 1
 
-	res, err := tc.sendRecv(ctx, smb2.SMB2_IOCTL, req)
+	rr, err := tc.send(ctx, req)
+	if err != nil {
+		return &InvalidResponseError{"validate negotiate info failed: " + err.Error()}
+	}
+	pkt, err := tc.recv(rr)
+	if err != nil {
+		return &InvalidResponseError{"validate negotiate info failed: " + err.Error()}
+	}
+
+	switch erref.NtStatus(smb2.PacketCodec(pkt).Status()) {
+	case erref.STATUS_NOT_SUPPORTED, erref.STATUS_INVALID_DEVICE_REQUEST, erref.STATUS_FILE_CLOSED:
+		c.validated.Store(true)
+		return nil
+	case erref.STATUS_ACCESS_DENIED:
+		c.terminate()
+		return &InvalidResponseError{"validate negotiate info refused by the server: access denied"}
+	}
+
+	res, err := accept(smb2.SMB2_IOCTL, pkt)
 	if err != nil {
 		return &InvalidResponseError{"validate negotiate info failed: " + err.Error()}
 	}
@@ -77,6 +135,7 @@ func (tc *treeConn) validateNegotiate(ctx context.Context) error {
 		out.Capabilities() != info.serverCaps ||
 		out.SecurityMode() != info.serverMode ||
 		string(out.Guid()) != string(info.serverGuid[:]) {
+		c.terminate()
 		return &InvalidResponseError{"validate negotiate info mismatch: the negotiate exchange was tampered with"}
 	}
 

@@ -34,9 +34,14 @@ response must carry the pre-authentication integrity context. To talk to a
 legacy server that cannot sign, set `Negotiator.AllowUnsigned: true`; this is
 INSECURE (an on-path attacker can alter traffic) and exists only as an
 explicit opt-out. `RequireMessageSigning` is implied and may not be combined
-with `AllowUnsigned`. On SMB 3.0 and 3.0.2 the first tree connect is followed
-by `FSCTL_VALIDATE_NEGOTIATE_INFO` (dialect downgrade protection); a mismatch
-or a failure of that request makes `Mount` fail and disconnects the tree.
+with `AllowUnsigned`. Whenever the client offered 3.x but did not end on 3.1.1
+(3.0, 3.0.2, or a downgrade to 2.x), the first tree connect is followed by a
+signed `FSCTL_VALIDATE_NEGOTIATE_INFO` (dialect downgrade protection, MS-SMB2
+3.2.5.5). A mismatch, STATUS_ACCESS_DENIED, an unsigned answer or any other
+failure makes `Mount` fail; a mismatch or ACCESS_DENIED also closes the
+connection. A signed STATUS_NOT_SUPPORTED (a server without the IOCTL, such as
+any 2.x server) is tolerated. Guest and anonymous sessions have no key and are
+not validated.
 Set `GO_SMB2_DEBUG=1` to log skipped packets to stderr (no keys are logged).
 
 Installation

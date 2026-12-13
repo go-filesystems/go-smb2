@@ -5,15 +5,18 @@ package smb2
 
 import (
 	"context"
+	"crypto/aes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/asn1"
 	"encoding/binary"
+	"hash"
 	"net"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/go-filesystems/go-smb2/internal/crypto/cmac"
 	"github.com/go-filesystems/go-smb2/internal/erref"
 	"github.com/go-filesystems/go-smb2/internal/smb2"
 	"github.com/go-filesystems/go-smb2/internal/spnego"
@@ -51,8 +54,25 @@ type setupServer struct {
 	vniError    bool   // answer it with STATUS_NOT_SUPPORTED
 	vniShort    bool   // answer it with a 30-byte output
 	vniBroken   bool   // answer it with an OutputCount past the end of the message
+	vniUnsigned bool   // leave the answer unsigned
+	vniStatus   uint32 // answer it with this error status instead (signed unless vniUnsigned)
 	ioctls      atomic.Int32
-	disconnects atomic.Int32
+	// unsignedIoctls counts the IOCTL requests that arrived without the SIGNED flag.
+	unsignedIoctls atomic.Int32
+	disconnects    atomic.Int32
+}
+
+// ioctlMAC is the signature the client verifies on an IOCTL answer: HMAC-SHA256
+// on 2.x, AES-CMAC with the derived signing key on 3.0 and 3.0.2.
+func (s *setupServer) ioctlMAC() hash.Hash {
+	if s.dialect < smb2.SMB300 {
+		return hmac.New(sha256.New, setupSessionKey)
+	}
+	ciph, err := aes.NewCipher(kdf(setupSessionKey, []byte("SMB2AESCMAC\x00"), []byte("SmbSign\x00")))
+	if err != nil {
+		panic(err)
+	}
+	return cmac.New(ciph)
 }
 
 var setupServerGuid = [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
@@ -169,8 +189,14 @@ func (s *setupServer) serve(c net.Conn) {
 			for i := range fd.Persistent {
 				fd.Persistent[i], fd.Volatile[i] = 0xff, 0xff
 			}
+			if p.Flags()&smb2.SMB2_FLAGS_SIGNED == 0 {
+				s.unsignedIoctls.Add(1)
+			}
 			switch {
-			case s.vniError:
+			case s.vniStatus != 0:
+				hdr.Status = s.vniStatus
+				res = &smb2.ErrorResponse{PacketHeader: hdr}
+			case s.vniError || s.dialect < smb2.SMB300:
 				hdr.Status = uint32(erref.STATUS_NOT_SUPPORTED)
 				res = &smb2.ErrorResponse{PacketHeader: hdr}
 			case s.vniShort:
@@ -205,6 +231,14 @@ func (s *setupServer) serve(c net.Conn) {
 				sig[0] ^= 1
 			}
 			op.SetSignature(sig)
+		}
+		if p.Command() == smb2.SMB2_IOCTL && !s.vniUnsigned {
+			op := smb2.PacketCodec(out)
+			op.SetFlags(op.Flags() | smb2.SMB2_FLAGS_SIGNED)
+			op.SetSignature(make([]byte, 16))
+			h := s.ioctlMAC()
+			h.Write(out)
+			op.SetSignature(h.Sum(nil))
 		}
 		if _, err := t.Write(out); err != nil {
 			return

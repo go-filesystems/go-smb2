@@ -330,12 +330,15 @@ type requestResponse struct {
 	// tc is the tree connection the request was sent on, nil for a request that
 	// has none. A response is judged by the tree of the request it answers, never
 	// by the TreeId the response carries.
-	tc      *treeConn
-	ctx     context.Context
-	recv    chan []byte
-	err     error
-	rb      *recvBuf   // pooled receive buffer wrapper; return via freeRecvBuf
-	bufPool *sync.Pool // pool to return rb to
+	tc *treeConn
+	// protected means the answer is refused unless it is signed or encrypted,
+	// whatever the connection's signing policy (validate negotiate info).
+	protected bool
+	ctx       context.Context
+	recv      chan []byte
+	err       error
+	rb        *recvBuf   // pooled receive buffer wrapper; return via freeRecvBuf
+	bufPool   *sync.Pool // pool to return rb to
 }
 
 // claimLoan atomically takes the request's outstanding loan, returning the
@@ -486,6 +489,12 @@ func (conn *conn) mustSign(sessionFlags uint16, req smb2.Packet) bool {
 	// true if the library user requested it at initialization or if the server
 	// requires it
 	if conn.requireSigning {
+		return true
+	}
+
+	// FSCTL_VALIDATE_NEGOTIATE_INFO is only worth anything if the server's
+	// answer is authenticated: MS-SMB2 3.2.4.20.2 has the request signed.
+	if isValidateNegotiate(req) {
 		return true
 	}
 
@@ -890,6 +899,7 @@ func (conn *conn) makeRequestResponse(ctx context.Context, req smb2.Packet, tc *
 		ctx:           ctx,
 		recv:          make(chan []byte, 1),
 		tc:            tc,
+		protected:     isValidateNegotiate(req),
 	}
 	rr.loan.Store(uint32(borrowed))
 
@@ -1379,6 +1389,11 @@ func (conn *conn) tryHandle(pkt []byte, e error, rb *recvBuf, isEncrypted bool) 
 	rr, ok := conn.outstandingRequests.pop(msgId)
 	if ok && e == nil && treePlaintextRefused(rr.tc, isEncrypted) {
 		e = errUnencryptedResponse
+	}
+	if ok && e == nil && rr.protected && !isEncrypted &&
+		p.Flags()&smb2.SMB2_FLAGS_SIGNED == 0 &&
+		erref.NtStatus(p.Status()) != erref.STATUS_PENDING {
+		e = errUnprotectedValidate
 	}
 	switch {
 	case !ok:
