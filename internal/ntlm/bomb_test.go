@@ -38,10 +38,10 @@ func TestChallengeMessageOversizedFieldsRefused(t *testing.T) {
 	for name, c := range map[string][]byte{
 		"target name offset 4 GiB":       build(0, 0xffffffff, 0, 56),
 		"target name length 64 KiB":      build(0xffff, 56, 0, 56),
-		"target name offset+length wrap": build(0xffff, 0xffffff00, 0, 56),
+		"target name offset+length wrap": build(0x30, 0xffffffe0, 0, 56), // 0xffffffe0+0x30 wraps to 0x10 in 32 bits
 		"target info offset 4 GiB":       build(0, 56, 0, 0xffffffff),
 		"target info length 64 KiB":      build(0, 56, 0xffff, 56),
-		"target info offset+length wrap": build(0, 56, 0xffff, 0xffffff00),
+		"target info offset+length wrap": build(0, 56, 0x30, 0xffffffe0), // wraps to 0x10 in 32 bits
 	} {
 		t.Run(name, func(t *testing.T) {
 			var err error
