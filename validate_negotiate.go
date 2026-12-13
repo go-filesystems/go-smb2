@@ -58,7 +58,6 @@ func needsValidateNegotiate(dialect uint16, offered []uint16) bool {
 // without an error and would settle every request still in flight with a nil
 // response. A transport close ends the receiver with a read error instead.
 func (conn *conn) terminate() {
-	conn.terminated.Store(true)
 	conn.t.Close()
 }
 
@@ -130,30 +129,38 @@ func (tc *treeConn) validateNegotiate(ctx context.Context) error {
 	return nil
 }
 
-// logoffGrace bounds the LOGOFF sent when a mismatch closes the session.
-const logoffGrace = 5 * time.Second
+// logoffGrace bounds each of the TREE_DISCONNECT and the LOGOFF sent when a
+// failed validation closes the connection. It is a variable only so a test can
+// shorten it.
+var logoffGrace = 5 * time.Second
 
 // abort closes tree, session and transport in the order [MS-SMB2] 3.2.4.23
 // gives: a TREE_DISCONNECT, then a LOGOFF (each best effort: the connection is
 // already untrusted, so an answer is not waited for beyond logoffGrace and a
 // failure changes nothing), then the transport. This library holds one session
 // per connection, so this is "all the sessions in Connection.SessionTable" of
-// 3.2.5.14.12. Nothing is sent once the transport was terminated.
+// 3.2.5.14.12.
+//
+// The transport is closed last, here only, so nothing is sent after it. When
+// it is already dead (the failure was a lost connection) the receiver has
+// recorded the error in conn.err and every send returns it without touching
+// the wire. The two messages are sent even if the caller's ctx is already
+// cancelled (the cancellation is what may have caused the failure): they are
+// bounded by logoffGrace alone.
 func (tc *treeConn) abort(ctx context.Context) {
-	c := tc.session.conn
-	if !c.terminated.Load() {
-		dctx, cancel := context.WithTimeout(ctx, logoffGrace)
-		_ = tc.disconnect(dctx)
-		cancel()
-	}
-	if !c.terminated.Load() {
-		lctx, cancel := context.WithTimeout(ctx, logoffGrace)
-		req := new(smb2.LogoffRequest)
-		req.CreditCharge = 1
-		_, _ = tc.session.sendRecv(lctx, smb2.SMB2_LOGOFF, req)
-		cancel()
-	}
-	c.terminate()
+	ctx = context.WithoutCancel(ctx)
+
+	dctx, cancel := context.WithTimeout(ctx, logoffGrace)
+	_ = tc.disconnect(dctx)
+	cancel()
+
+	lctx, cancel := context.WithTimeout(ctx, logoffGrace)
+	req := new(smb2.LogoffRequest)
+	req.CreditCharge = 1
+	_, _ = tc.session.sendRecv(lctx, smb2.SMB2_LOGOFF, req)
+	cancel()
+
+	tc.session.conn.terminate()
 }
 
 // validateFailure turns a failed exchange into the verdict. Every failure

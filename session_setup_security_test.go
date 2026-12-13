@@ -65,6 +65,9 @@ type setupServer struct {
 	unsignedIoctls atomic.Int32
 	disconnects    atomic.Int32
 
+	silentClose bool     // never answer a TREE_DISCONNECT or a LOGOFF
+	rec         *recConn // when set, the client side of the pipe is wrapped in it
+
 	// order is every command received, in arrival order, with orderClosed
 	// appended when the server sees the transport close.
 	orderMu sync.Mutex
@@ -122,6 +125,37 @@ func (s *setupServer) vniOutput() smb2.Encoder {
 		out.SecurityMode = smb2.SMB2_NEGOTIATE_SIGNING_REQUIRED
 	}
 	return out
+}
+
+// recConn is the client end of the pipe; it counts the writes attempted after
+// the client closed it, which no server can see.
+type recConn struct {
+	net.Conn
+	mu               sync.Mutex
+	closed           bool
+	writesAfterClose int
+}
+
+func (r *recConn) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	if r.closed {
+		r.writesAfterClose++
+	}
+	r.mu.Unlock()
+	return r.Conn.Write(p)
+}
+
+func (r *recConn) Close() error {
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
+	return r.Conn.Close()
+}
+
+func (r *recConn) lateWrites() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.writesAfterClose
 }
 
 // emptyEncoder is a zero-length IOCTL input buffer.
@@ -206,6 +240,9 @@ func (s *setupServer) serve(c net.Conn) {
 			res = &smb2.TreeConnectResponse{PacketHeader: hdr, ShareType: 1, ShareFlags: s.shareFlags}
 		case smb2.SMB2_TREE_DISCONNECT:
 			s.disconnects.Add(1)
+			if s.silentClose {
+				continue
+			}
 			hdr.SessionId = 0x1234
 			res = &smb2.TreeDisconnectResponse{PacketHeader: hdr}
 		case smb2.SMB2_IOCTL:
@@ -238,6 +275,9 @@ func (s *setupServer) serve(c net.Conn) {
 			}
 		case smb2.SMB2_LOGOFF:
 			s.logoffs.Add(1)
+			if s.silentClose {
+				continue
+			}
 			hdr.SessionId = 0x1234
 			res = &smb2.LogoffResponse{PacketHeader: hdr}
 		case smb2.SMB2_ECHO:
@@ -292,6 +332,10 @@ func setupDial(t *testing.T, s *setupServer, n Negotiator) (*Session, error) {
 	cc, sc := net.Pipe()
 	t.Cleanup(func() { cc.Close(); sc.Close() })
 	go s.serve(sc)
+	if s.rec != nil {
+		s.rec.Conn = cc
+		cc = s.rec
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
 	sess, err := (&Dialer{Negotiator: n, Initiator: setupInitiator{}}).DialConn(ctx, cc, "host")

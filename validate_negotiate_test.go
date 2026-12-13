@@ -1,6 +1,7 @@
 package smb2
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -148,9 +149,9 @@ func TestValidateNegotiateInfoFailureRefused(t *testing.T) {
 // transport is closed.
 func TestValidateNegotiateInfoFailureClosesInOrder(t *testing.T) {
 	for name, srv := range map[string]*setupServer{
-		"mismatch":     {dialect: smb2.SMB300, vniMismatch: "guid"},
-		"error status": {dialect: smb2.SMB300, vniStatus: uint32(erref.STATUS_INSUFFICIENT_RESOURCES)},
-		"short output": {dialect: smb2.SMB302, vniShort: true},
+		"mismatch":     {dialect: smb2.SMB300, vniMismatch: "guid", rec: &recConn{}},
+		"error status": {dialect: smb2.SMB300, vniStatus: uint32(erref.STATUS_INSUFFICIENT_RESOURCES), rec: &recConn{}},
+		"short output": {dialect: smb2.SMB302, vniShort: true, rec: &recConn{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sess, err := setupDial(t, srv, Negotiator{AllowUnsigned: true})
@@ -188,13 +189,84 @@ func TestValidateNegotiateInfoFailureClosesInOrder(t *testing.T) {
 			if tail := got[start:]; !slices.Equal(tail, want) {
 				t.Errorf("commands from the IOCTL on = %v, want %v (IOCTL, TREE_DISCONNECT, LOGOFF, close)", tail, want)
 			}
+			// The server cannot see a write on a closed pipe, so the client
+			// end counts the attempts itself (before the Echo below, which is
+			// itself a write on a closed transport).
+			if n := srv.rec.lateWrites(); n != 0 {
+				t.Errorf("%d write(s) attempted after the transport was closed", n)
+			}
 			if sess.Echo() == nil {
 				t.Error("the connection is still usable")
 			}
-			if after := srv.commands(); len(after) != len(got) {
-				t.Errorf("a request was sent after the transport closed: %v", after[len(got):])
-			}
 		})
+	}
+}
+
+// A server that answers neither the TREE_DISCONNECT nor the LOGOFF cannot hold
+// the failure beyond two logoffGrace, and the transport is still closed last.
+func TestValidateNegotiateInfoFailureSilentServerBounded(t *testing.T) {
+	old := logoffGrace
+	logoffGrace = 300 * time.Millisecond
+	t.Cleanup(func() { logoffGrace = old })
+
+	srv := &setupServer{dialect: smb2.SMB300, vniMismatch: "guid", silentClose: true, rec: &recConn{}}
+	sess, err := setupDial(t, srv, Negotiator{AllowUnsigned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err = sess.Mount(`\\host\share`)
+	took := time.Since(start)
+	if !refusedWith(err, "validate negotiate info mismatch") {
+		t.Fatalf("mount error = %v, want a validate negotiate info mismatch", err)
+	}
+	// Both messages wait their whole grace, neither more.
+	if took < 2*logoffGrace {
+		t.Errorf("failure took %v, less than 2 x %v: a message was not waited for", took, logoffGrace)
+	}
+	if took > 2*logoffGrace+3*time.Second {
+		t.Errorf("failure took %v, want about 2 x %v", took, logoffGrace)
+	}
+	// Counted before the Echo below, which is itself a write on a closed
+	// transport.
+	if n := srv.rec.lateWrites(); n != 0 {
+		t.Errorf("%d write(s) attempted after the transport was closed", n)
+	}
+	if sess.Echo() == nil {
+		t.Error("the connection is still usable")
+	}
+}
+
+// The TREE_DISCONNECT and the LOGOFF are sent even when the caller's context is
+// already cancelled.
+func TestValidateNegotiateAbortIgnoresCancelledContext(t *testing.T) {
+	srv := &setupServer{dialect: smb2.SMB300, rec: &recConn{}}
+	sess, err := setupDial(t, srv, Negotiator{AllowUnsigned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs, err := sess.Mount(`\\host\share`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	fs.treeConn.abort(ctx)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := srv.commands(); len(got) > 0 && got[len(got)-1] == orderClosed {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	got := srv.commands()
+	if len(got) < 3 {
+		t.Fatalf("commands = %v", got)
+	}
+	want := []uint16{uint16(smb2.SMB2_TREE_DISCONNECT), uint16(smb2.SMB2_LOGOFF), orderClosed}
+	if tail := got[len(got)-3:]; !slices.Equal(tail, want) {
+		t.Errorf("last commands = %v, want %v", tail, want)
 	}
 }
 
