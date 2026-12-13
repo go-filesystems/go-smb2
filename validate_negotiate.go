@@ -131,14 +131,20 @@ func (tc *treeConn) validateNegotiate(ctx context.Context) error {
 		return &InvalidResponseError{"broken validate negotiate info output format"}
 	}
 
-	if out.Dialect() != c.dialect ||
-		out.Capabilities() != info.serverCaps ||
-		out.SecurityMode() != info.serverMode ||
-		string(out.Guid()) != string(info.serverGuid[:]) {
+	if !info.matches(c.dialect, out) {
 		c.terminate()
 		return &InvalidResponseError{"validate negotiate info mismatch: the negotiate exchange was tampered with"}
 	}
 
 	c.validated.Store(true)
 	return nil
+}
+
+// matches reports whether the signed answer repeats what the unsigned
+// NEGOTIATE response said.
+func (info *negotiatedInfo) matches(dialect uint16, out smb2.ValidateNegotiateInfoResponseDecoder) bool {
+	return out.Dialect() == dialect &&
+		out.Capabilities() == info.serverCaps &&
+		out.SecurityMode() == info.serverMode &&
+		string(out.Guid()) == string(info.serverGuid[:])
 }
