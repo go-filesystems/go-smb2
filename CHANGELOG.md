@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- Security: `FSCTL_VALIDATE_NEGOTIATE_INFO` is sent after the first tree
+  connect on SMB 3.0 and 3.0.2; a mismatch or any failure refuses the mount.
+- Security: signatures are compared in constant time (`crypto/subtle`).
+- Security: a decrypted message is dropped unless its size, packet header and
+  session id agree with its transform header.
+- Security: a transport frame larger than any negotiated message is refused
+  before its buffer is allocated.
+- Fix: a server answering the SMB2 wildcard dialect (0x02FF) twice is refused
+  instead of looping, and the retry no longer modifies the shared Negotiator.
+- Fix: `TreeDisconnectResponse.Size` counted no header.
+- Tests: fuzz corpus for the response decoders and the negotiate path, bomb
+  test under a memory limit, fake-server tests for the new refusals.
+
 ## Unreleased (planned v0.2.0)
 
 - BREAKING (secure default, audit GS-1): message signing is now REQUIRED

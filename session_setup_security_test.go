@@ -46,7 +46,51 @@ type setupServer struct {
 	noSigningMode  bool // NEGOTIATE advertises neither ENABLED nor REQUIRED
 	signEchoes     bool // sign ECHO responses
 	badEchoSig     bool // ... with a wrong signature
+
+	vniMismatch string // field the VALIDATE_NEGOTIATE_INFO answer gets wrong: dialect|caps|guid|mode
+	vniError    bool   // answer it with STATUS_NOT_SUPPORTED
+	vniShort    bool   // answer it with a 30-byte output
+	vniBroken   bool   // answer it with an OutputCount past the end of the message
+	ioctls      atomic.Int32
+	disconnects atomic.Int32
 }
+
+var setupServerGuid = [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+
+const setupServerCaps = smb2.SMB2_GLOBAL_CAP_LARGE_MTU
+
+// vniOutput builds the answer to FSCTL_VALIDATE_NEGOTIATE_INFO for a 3.x dialect.
+func (s *setupServer) vniOutput() smb2.Encoder {
+	out := &smb2.ValidateNegotiateInfoResponse{
+		Capabilities: setupServerCaps,
+		Guid:         setupServerGuid,
+		SecurityMode: smb2.SMB2_NEGOTIATE_SIGNING_ENABLED,
+		Dialect:      s.dialect,
+	}
+	switch s.vniMismatch {
+	case "dialect":
+		out.Dialect = smb2.SMB210
+	case "caps":
+		out.Capabilities ^= smb2.SMB2_GLOBAL_CAP_ENCRYPTION
+	case "guid":
+		out.Guid[0] ^= 1
+	case "mode":
+		out.SecurityMode = smb2.SMB2_NEGOTIATE_SIGNING_REQUIRED
+	}
+	return out
+}
+
+// emptyEncoder is a zero-length IOCTL input buffer.
+type emptyEncoder struct{}
+
+func (emptyEncoder) Size() int     { return 0 }
+func (emptyEncoder) Encode([]byte) {}
+
+// shortEncoder is an IOCTL output buffer of n zero bytes.
+type shortEncoder int
+
+func (e shortEncoder) Size() int     { return int(e) }
+func (e shortEncoder) Encode([]byte) {}
 
 func (s *setupServer) serve(c net.Conn) {
 	t := direct(c)
@@ -78,6 +122,8 @@ func (s *setupServer) serve(c net.Conn) {
 				PacketHeader:    hdr,
 				SecurityMode:    mode,
 				DialectRevision: s.dialect,
+				ServerGuid:      setupServerGuid,
+				Capabilities:    setupServerCaps,
 				MaxTransactSize: 1 << 16,
 				MaxReadSize:     1 << 16,
 				MaxWriteSize:    1 << 16,
@@ -111,6 +157,27 @@ func (s *setupServer) serve(c net.Conn) {
 			hdr.SessionId = 0x1234
 			hdr.TreeId = 7
 			res = &smb2.TreeConnectResponse{PacketHeader: hdr, ShareType: 1, ShareFlags: s.shareFlags}
+		case smb2.SMB2_TREE_DISCONNECT:
+			s.disconnects.Add(1)
+			hdr.SessionId = 0x1234
+			res = &smb2.TreeDisconnectResponse{PacketHeader: hdr}
+		case smb2.SMB2_IOCTL:
+			s.ioctls.Add(1)
+			hdr.SessionId = 0x1234
+			hdr.TreeId = 7
+			fd := new(smb2.FileId)
+			for i := range fd.Persistent {
+				fd.Persistent[i], fd.Volatile[i] = 0xff, 0xff
+			}
+			switch {
+			case s.vniError:
+				hdr.Status = uint32(erref.STATUS_NOT_SUPPORTED)
+				res = &smb2.ErrorResponse{PacketHeader: hdr}
+			case s.vniShort:
+				res = &smb2.IoctlResponse{PacketHeader: hdr, CtlCode: smb2.FSCTL_VALIDATE_NEGOTIATE_INFO, FileId: fd, Flags: 1, Input: emptyEncoder{}, Output: shortEncoder(30)}
+			default:
+				res = &smb2.IoctlResponse{PacketHeader: hdr, CtlCode: smb2.FSCTL_VALIDATE_NEGOTIATE_INFO, FileId: fd, Flags: 1, Input: emptyEncoder{}, Output: s.vniOutput()}
+			}
 		case smb2.SMB2_ECHO:
 			s.echoes.Add(1)
 			if p.Flags()&smb2.SMB2_FLAGS_SIGNED == 0 {
@@ -123,6 +190,9 @@ func (s *setupServer) serve(c net.Conn) {
 		}
 		out := make([]byte, res.Size())
 		res.Encode(out)
+		if s.vniBroken && p.Command() == smb2.SMB2_IOCTL {
+			binary.LittleEndian.PutUint32(out[64+36:], 0xffff) // OutputCount beyond the message
+		}
 		isEcho := p.Command() == smb2.SMB2_ECHO
 		if (final && s.signFinal) || (isEcho && s.signEchoes) {
 			op := smb2.PacketCodec(out)

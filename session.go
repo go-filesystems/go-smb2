@@ -1,14 +1,13 @@
 package smb2
 
 import (
-	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
-
 	"crypto/sha256"
 	"crypto/sha512"
+	"crypto/subtle"
 	"fmt"
 	"hash"
 
@@ -425,7 +424,8 @@ func (s *session) verify(pkt []byte) (ok bool) {
 
 	p.SetSignature(h.Sum(nil))
 
-	return bytes.Equal(signature, p.Signature())
+	// Constant time: a timing oracle on the comparison must not leak the MAC.
+	return subtle.ConstantTimeCompare(signature, p.Signature()) == 1
 }
 
 // encrypt encrypts pkt into c. len(c) must equal 52+len(pkt)+16.
