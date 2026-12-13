@@ -131,6 +131,35 @@ func TestValidateNegotiateInfoFailureRefused(t *testing.T) {
 	}
 }
 
+// A connection lost while waiting for the answer is a refusal.
+func TestValidateNegotiateInfoConnectionLostWhileWaiting(t *testing.T) {
+	srv := &setupServer{dialect: smb2.SMB300, vniDrop: true}
+	sess, err := setupDial(t, srv, Negotiator{AllowUnsigned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = sess.Mount(`\\host\share`); !refusedWith(err, "validate negotiate info failed") {
+		t.Fatalf("mount error = %v, want a validate negotiate info failure", err)
+	}
+}
+
+// A request that cannot even be sent is a refusal, not a pass.
+func TestValidateNegotiateInfoSendFailure(t *testing.T) {
+	srv := &setupServer{dialect: smb2.SMB300}
+	sess, err := setupDial(t, srv, Negotiator{AllowUnsigned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.s.conn.t.Close()
+	tc := &treeConn{session: sess.s, treeId: 7}
+	if err = tc.validateNegotiate(sess.ctx); !refusedWith(err, "validate negotiate info failed") {
+		t.Fatalf("validateNegotiate error = %v, want a validate negotiate info failure", err)
+	}
+	if sess.s.conn.validated.Load() {
+		t.Error("the connection was marked validated")
+	}
+}
+
 // ACCESS_DENIED ends the connection, as a mismatch does.
 func TestValidateNegotiateInfoAccessDeniedClosesConnection(t *testing.T) {
 	srv := &setupServer{dialect: smb2.SMB300, vniStatus: uint32(erref.STATUS_ACCESS_DENIED)}

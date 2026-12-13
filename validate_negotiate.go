@@ -2,6 +2,9 @@ package smb2
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"os"
 
 	"github.com/go-filesystems/go-smb2/internal/erref"
 	"github.com/go-filesystems/go-smb2/internal/smb2"
@@ -98,27 +101,9 @@ func (tc *treeConn) validateNegotiate(ctx context.Context) error {
 	}
 	req.CreditCharge = 1
 
-	rr, err := tc.send(ctx, req)
+	res, err := tc.sendRecv(ctx, smb2.SMB2_IOCTL, req)
 	if err != nil {
-		return &InvalidResponseError{"validate negotiate info failed: " + err.Error()}
-	}
-	pkt, err := tc.recv(rr)
-	if err != nil {
-		return &InvalidResponseError{"validate negotiate info failed: " + err.Error()}
-	}
-
-	switch erref.NtStatus(smb2.PacketCodec(pkt).Status()) {
-	case erref.STATUS_NOT_SUPPORTED, erref.STATUS_INVALID_DEVICE_REQUEST, erref.STATUS_FILE_CLOSED:
-		c.validated.Store(true)
-		return nil
-	case erref.STATUS_ACCESS_DENIED:
-		c.terminate()
-		return &InvalidResponseError{"validate negotiate info refused by the server: access denied"}
-	}
-
-	res, err := accept(smb2.SMB2_IOCTL, pkt)
-	if err != nil {
-		return &InvalidResponseError{"validate negotiate info failed: " + err.Error()}
+		return c.validateFailure(err)
 	}
 
 	r := smb2.IoctlResponseDecoder(res)
@@ -138,6 +123,27 @@ func (tc *treeConn) validateNegotiate(ctx context.Context) error {
 
 	c.validated.Store(true)
 	return nil
+}
+
+// validateFailure turns a failed exchange into the verdict: a signed status
+// saying the IOCTL is not implemented is tolerated, ACCESS_DENIED closes the
+// connection, anything else (transport failure, unsigned answer, other
+// status) is a refusal.
+func (c *conn) validateFailure(err error) error {
+	var re *ResponseError
+	if errors.As(err, &re) && isUnimplementedStatus(erref.NtStatus(re.Code)) {
+		c.validated.Store(true)
+		return nil
+	}
+	if errors.Is(err, os.ErrPermission) {
+		c.terminate()
+		return &InvalidResponseError{"validate negotiate info refused by the server: access denied"}
+	}
+	return &InvalidResponseError{fmt.Sprintf("validate negotiate info failed: %v", err)}
+}
+
+func isUnimplementedStatus(s erref.NtStatus) bool {
+	return s == erref.STATUS_NOT_SUPPORTED || s == erref.STATUS_INVALID_DEVICE_REQUEST || s == erref.STATUS_FILE_CLOSED
 }
 
 // matches reports whether the signed answer repeats what the unsigned

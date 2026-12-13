@@ -55,6 +55,7 @@ type setupServer struct {
 	vniShort    bool   // answer it with a 30-byte output
 	vniBroken   bool   // answer it with an OutputCount past the end of the message
 	vniUnsigned bool   // leave the answer unsigned
+	vniDrop     bool   // close the connection instead of answering
 	vniStatus   uint32 // answer it with this error status instead (signed unless vniUnsigned)
 	ioctls      atomic.Int32
 	// unsignedIoctls counts the IOCTL requests that arrived without the SIGNED flag.
@@ -185,12 +186,17 @@ func (s *setupServer) serve(c net.Conn) {
 			s.ioctls.Add(1)
 			hdr.SessionId = 0x1234
 			hdr.TreeId = 7
+			hdr.Command = smb2.SMB2_IOCTL
 			fd := new(smb2.FileId)
 			for i := range fd.Persistent {
 				fd.Persistent[i], fd.Volatile[i] = 0xff, 0xff
 			}
 			if p.Flags()&smb2.SMB2_FLAGS_SIGNED == 0 {
 				s.unsignedIoctls.Add(1)
+			}
+			if s.vniDrop {
+				c.Close()
+				return
 			}
 			switch {
 			case s.vniStatus != 0:
