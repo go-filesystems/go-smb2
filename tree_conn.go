@@ -240,6 +240,12 @@ func treeConnect(ctx context.Context, s *session, path string, flags uint16, mc 
 		// maximalAccess: r.MaximalAccess(),
 	}
 
+	if err := tc.validateNegotiate(ctx); err != nil {
+		// best effort: the tree is useless, but do not leave it connected
+		_ = tc.disconnect(ctx)
+		return nil, err
+	}
+
 	return tc, nil
 }
 

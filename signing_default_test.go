@@ -40,8 +40,10 @@ func TestDefaultRefusesServerWithoutSigning(t *testing.T) {
 
 func TestAllowUnsignedContradictsRequireMessageSigning(t *testing.T) {
 	srv := &setupServer{dialect: smb2.SMB210, signFinal: true}
-	if _, err := setupDial(t, srv, Negotiator{AllowUnsigned: true, RequireMessageSigning: true}); err == nil {
-		t.Fatal("contradictory options were accepted")
+	_, err := setupDial(t, srv, Negotiator{AllowUnsigned: true, RequireMessageSigning: true})
+	var ie *InternalError
+	if !errors.As(err, &ie) || !strings.Contains(err.Error(), "contradict each other") {
+		t.Fatalf("contradictory options were not refused as such: %v", err)
 	}
 }
 
@@ -101,8 +103,8 @@ func TestGuestRefusedByDefault(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := &setupServer{dialect: smb2.SMB210, finalFlags: flag}
-			if _, err := setupDial(t, srv, Negotiator{}); !isInvalidResponse(err) {
-				t.Fatalf("session admitted: %v", err)
+			if _, err := setupDial(t, srv, Negotiator{}); !refusedWith(err, "account doesn't support signing") {
+				t.Fatalf("session admitted or refused for another reason: %v", err)
 			}
 		})
 	}

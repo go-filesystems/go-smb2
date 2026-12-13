@@ -27,9 +27,9 @@ type Negotiator struct {
 	// AllowUnsigned is the INSECURE opt-out of the default, which is to require
 	// message signing (MS-SMB2 3.2.4.1.1) and to verify the signature of every
 	// response (3.2.5.1.3) once the session key exists. With it set, signing is
-	// used only when the server requires it, a guest or anonymous session is
-	// accepted, and an on-path attacker can alter or inject any response the
-	// server did not sign. Samba's own "client signing" default is "default"
+	// used only when the server requires it (a guest or anonymous session is
+	// accepted only when the server does not require signing either), and an
+	// on-path attacker can alter or inject any response the server did not sign. Samba's own "client signing" default is "default"
 	// (signing when the server demands it); this client is stricter on purpose.
 	AllowUnsigned bool
 	// RequireEncryption makes the session encrypted-only: every request after
@@ -133,7 +133,6 @@ func (n *Negotiator) negotiate(ctx context.Context, t transport, a *account) (*c
 	go conn.runSender()
 	go conn.runReceiver()
 
-retry:
 	req, err := n.makeRequest()
 	if err != nil {
 		return nil, err
@@ -162,9 +161,11 @@ retry:
 	}
 
 	if r.DialectRevision() == smb2.SMB2 {
-		n.SpecifiedDialect = smb2.SMB210
-
-		goto retry
+		// [MS-SMB2] 3.3.5.4: the wildcard reply answers an SMB1 negotiate. This
+		// client only sends SMB2 NEGOTIATE, so it comes from nobody legitimate,
+		// and honouring it would let a man in the middle force a 2.1 offer, which
+		// no longer lists 3.x and so escapes validate negotiate.
+		return nil, &InvalidResponseError{"the server answered the SMB2 wildcard dialect (0x02FF) to an SMB2 negotiate"}
 	}
 
 	if n.SpecifiedDialect != smb2.UnknownSMB && n.SpecifiedDialect != r.DialectRevision() {
@@ -184,11 +185,21 @@ retry:
 	if n.signingRequired() && r.SecurityMode()&(smb2.SMB2_NEGOTIATE_SIGNING_ENABLED|smb2.SMB2_NEGOTIATE_SIGNING_REQUIRED) == 0 {
 		return nil, &InvalidResponseError{"the server does not support message signing (set Negotiator.AllowUnsigned to accept this, insecurely)"}
 	}
+	conn.negotiated = negotiatedInfo{
+		clientCaps: req.Capabilities,
+		clientGuid: req.ClientGuid,
+		clientMode: req.SecurityMode,
+		dialects:   req.Dialects,
+		serverCaps: r.Capabilities(),
+		serverMode: r.SecurityMode(),
+	}
+	copy(conn.negotiated.serverGuid[:], r.ServerGuid())
 	conn.capabilities = clientCapabilities & r.Capabilities()
 	conn.dialect = r.DialectRevision()
 	conn.maxTransactSize = r.MaxTransactSize()
 	conn.maxReadSize = r.MaxReadSize()
 	conn.maxWriteSize = r.MaxWriteSize()
+	conn.setFrameLimit()
 	conn.sequenceWindow = 1
 	conn.requireEncryption = n.RequireEncryption
 
@@ -308,12 +319,15 @@ type requestResponse struct {
 	// tc is the tree connection the request was sent on, nil for a request that
 	// has none. A response is judged by the tree of the request it answers, never
 	// by the TreeId the response carries.
-	tc      *treeConn
-	ctx     context.Context
-	recv    chan []byte
-	err     error
-	rb      *recvBuf   // pooled receive buffer wrapper; return via freeRecvBuf
-	bufPool *sync.Pool // pool to return rb to
+	tc *treeConn
+	// protected means the answer is refused unless it is signed or encrypted,
+	// whatever the connection's signing policy (validate negotiate info).
+	protected bool
+	ctx       context.Context
+	recv      chan []byte
+	err       error
+	rb        *recvBuf   // pooled receive buffer wrapper; return via freeRecvBuf
+	bufPool   *sync.Pool // pool to return rb to
 }
 
 // claimLoan atomically takes the request's outstanding loan, returning the
@@ -391,6 +405,14 @@ type conn struct {
 	preauthIntegrityHashValue [64]byte
 	cipherId                  uint16
 
+	// negotiated keeps what FSCTL_VALIDATE_NEGOTIATE_INFO must repeat.
+	negotiated negotiatedInfo
+	validated  atomic.Bool
+
+	// maxFrame bounds the length a transport frame may claim before its buffer
+	// is allocated; zero means minFrameLimit (until negotiation sets it).
+	maxFrame atomic.Uint32
+
 	account *account
 
 	rdone         chan struct{}
@@ -456,6 +478,12 @@ func (conn *conn) mustSign(sessionFlags uint16, req smb2.Packet) bool {
 	// true if the library user requested it at initialization or if the server
 	// requires it
 	if conn.requireSigning {
+		return true
+	}
+
+	// FSCTL_VALIDATE_NEGOTIATE_INFO is only worth anything if the server's
+	// answer is authenticated: MS-SMB2 3.2.4.20.2 has the request signed.
+	if isValidateNegotiate(req) {
 		return true
 	}
 
@@ -860,6 +888,7 @@ func (conn *conn) makeRequestResponse(ctx context.Context, req smb2.Packet, tc *
 		ctx:           ctx,
 		recv:          make(chan []byte, 1),
 		tc:            tc,
+		protected:     isValidateNegotiate(req),
 	}
 	rr.loan.Store(uint32(borrowed))
 
@@ -944,6 +973,14 @@ func (conn *conn) runReceiver() {
 		n, e := conn.t.ReadSize()
 		if e != nil {
 			err = &TransportError{e}
+
+			goto exit
+		}
+
+		// A frame header is attacker-controlled: refuse a length no negotiated
+		// message can have before allocating a buffer for it.
+		if n < 0 || n > conn.frameLimit() {
+			err = &InvalidResponseError{"transport frame larger than any negotiated message"}
 
 			goto exit
 		}
@@ -1204,10 +1241,61 @@ func (conn *conn) tryDecrypt(pkt []byte) ([]byte, *recvBuf, error, bool) {
 			return nil, nil, &InvalidResponseError{err.Error()}, false
 		}
 
+		// The plaintext is attacker-influenced until its header is checked
+		// (a peer holding the key, or a buggy one, may send a short or
+		// inconsistent message): bound it before any header field is read.
+		if err := validateDecrypted(pkt, t.OriginalMessageSize(), t.SessionId()); err != nil {
+			conn.freePoolBuf(pRb)
+			return nil, nil, err, false
+		}
+
 		return pkt, pRb, nil, true
 	}
 
 	return pkt, nil, nil, false
+}
+
+// minFrameLimit is the frame bound before negotiation (and the floor after):
+// a negotiate or session-setup response is far smaller.
+const minFrameLimit = 1 << 20
+
+func (conn *conn) frameLimit() int {
+	if l := conn.maxFrame.Load(); l != 0 {
+		return int(l)
+	}
+	return minFrameLimit
+}
+
+// setFrameLimit derives the bound from the negotiated maxima: the largest
+// payload, twice over for compound and transform overhead, plus headroom.
+func (conn *conn) setFrameLimit() {
+	m := max(conn.maxTransactSize, conn.maxReadSize, conn.maxWriteSize)
+	l := uint64(m)*2 + 64<<10
+	if l < minFrameLimit {
+		l = minFrameLimit
+	}
+	if l > 1<<24 {
+		l = 1 << 24
+	}
+	conn.maxFrame.Store(uint32(l))
+}
+
+// validateDecrypted checks a decrypted transform payload against the transform
+// header that carried it (MS-SMB2 2.2.41): the plaintext must be exactly
+// OriginalMessageSize bytes, hold a well-formed SMB2 header, and carry the same
+// session id as the transform header.
+func validateDecrypted(plain []byte, originalSize uint32, sessionID uint64) error {
+	if uint64(originalSize) != uint64(len(plain)) {
+		return &InvalidResponseError{"decrypted size does not match OriginalMessageSize"}
+	}
+	p := smb2.PacketCodec(plain)
+	if p.IsInvalid() {
+		return &InvalidResponseError{"invalid decrypted packet header"}
+	}
+	if p.SessionId() != sessionID {
+		return &InvalidResponseError{"decrypted session id differs from the transform header"}
+	}
+	return nil
 }
 
 // plaintextRefused reports whether a response that arrived in clear must be
@@ -1290,6 +1378,11 @@ func (conn *conn) tryHandle(pkt []byte, e error, rb *recvBuf, isEncrypted bool) 
 	rr, ok := conn.outstandingRequests.pop(msgId)
 	if ok && e == nil && treePlaintextRefused(rr.tc, isEncrypted) {
 		e = errUnencryptedResponse
+	}
+	if ok && e == nil && rr.protected && !isEncrypted &&
+		p.Flags()&smb2.SMB2_FLAGS_SIGNED == 0 &&
+		erref.NtStatus(p.Status()) != erref.STATUS_PENDING {
+		e = errUnprotectedValidate
 	}
 	switch {
 	case !ok:
